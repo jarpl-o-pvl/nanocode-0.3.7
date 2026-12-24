@@ -1,0 +1,31 @@
+# Maintainer: NanoCode contributors
+pkgname=nanocode
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Terminal AI installer with 5 free AI supervisors, 50 agents and 17 install methods (pacman/AUR/curl)"
+url="https://github.com/jarpl-o-pvl/nanocode"
+arch=('any')
+license=('MIT')
+depends=('python>=3.10')
+optdepends=(
+  'sudo: установка пакетов из официальных репозиториев Arch (также doas или pkexec)'
+  'yay: установка пакетов из AUR'
+  'paru: альтернативный AUR-помощник'
+  'curl: скачивание пакетов и сборка из AUR без помощника (также wget)'
+  'base-devel: git, makepkg и bsdtar для сборки AUR-пакетов'
+  'ollama: локальные бесплатные модели ИИ'
+)
+# Исходники скачиваются с публичного адреса: GitHub Release или автоархив по тегу v$pkgver.
+# Адрес задаётся login: python3 scripts/prepare_aur.py --github-user <логин> [--github-archive]
+source=("$pkgname-$pkgver.tar.gz::https://github.com/jarpl-o-pvl/nanocode/archive/refs/tags/v0.2.0.tar.gz")
+sha256sums=('dbb66297abe5fc541d9d660e8564de39a7d7f3e66780df971dbd514fe83e2f92')
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 packaging/nanocode.sh "$pkgdir/usr/bin/nanocode"
+  install -Dm644 packaging/nanocode_entry.py "$pkgdir/usr/lib/nanocode/nanocode_entry.py"
+  install -d "$pkgdir/usr/lib/nanocode/nanocode"
+  find nanocode -maxdepth 1 -type f -name '*.py' -exec install -Dm644 {} "$pkgdir/usr/lib/nanocode/nanocode/" \;
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
