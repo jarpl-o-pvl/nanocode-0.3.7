@@ -84,6 +84,7 @@ say "Устанавливаю в $LIB_DIR …"
 rm -rf "$LIB_DIR"
 mkdir -p "$LIB_DIR" "$BIN_DIR"
 cp -R "$SRC/nanocode" "$LIB_DIR/nanocode"
+[ -f "$SRC/scripts/patch_tui_install.py" ] && "$PY" "$SRC/scripts/patch_tui_install.py" "$LIB_DIR/nanocode/tui.py"
 find "$LIB_DIR" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 [ -f "$SRC/README.md" ] && cp "$SRC/README.md" "$LIB_DIR/README.md"
 [ -f "$SRC/LICENSE" ] && cp "$SRC/LICENSE" "$LIB_DIR/LICENSE"
