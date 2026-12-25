@@ -185,7 +185,7 @@ class GitHubClient:
         data = self._request(
             "POST",
             "/user/repos",
-            {"name": name, "private": bool(private), "description": description, "auto_init": False},
+            {"name": name, "private": bool(private), "description": description, "auto_init": True},
         )
         if not isinstance(data, dict) or not data.get("full_name"):
             raise GitHubError("GitHub не вернул данные нового репозитория")
