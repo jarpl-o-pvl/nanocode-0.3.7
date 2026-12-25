@@ -39,18 +39,23 @@ class _ResultParser(HTMLParser):
             pass
 
 
-def search_web(query: str, max_results: int = 5) -> list[dict[str, str]]:
-    """Search DuckDuckGo HTML and return list of {title, url, snippet}."""
+class SearchError(Exception):
+    """The search provider could not be reached."""
+
+
+def search_web(
+    query: str, max_results: int = 5, *, provider: str = "duckduckgo", timeout: int = 15
+) -> list[dict[str, str]]:
+    """Search the web and return list of {title, url, snippet}."""
     query = (query or "").strip()
     if not query:
         return []
+    if provider == "wikipedia":
+        return _search_wikipedia(query, max_results, timeout)
     url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except Exception:
-        return []
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
     # simple regex extraction for reliability
     results: list[dict[str, str]] = []
     # find result blocks
@@ -71,6 +76,51 @@ def search_web(query: str, max_results: int = 5) -> list[dict[str, str]]:
         results.append({"title": title, "url": url_val, "snippet": snippet})
         if len(results) >= max_results:
             break
+    return results
+
+
+def search_web_checked(
+    query: str, max_results: int = 5, *, provider: str = "duckduckgo", timeout: int = 15
+) -> list[dict[str, str]]:
+    """Run a real web search; raise SearchError when the network is unavailable."""
+    try:
+        results = search_web(query, max_results, provider=provider, timeout=timeout)
+    except SearchError:
+        raise
+    except Exception as exc:
+        raise SearchError(f"Нет соединения с поисковым сервисом: {exc}") from None
+    if not results and provider == "duckduckgo":
+        # DuckDuckGo can answer with an anti-bot page; use Wikipedia as fallback.
+        try:
+            results = search_web(query, max_results, provider="wikipedia", timeout=timeout)
+        except Exception:
+            results = []
+    return results
+
+
+def _search_wikipedia(query: str, max_results: int, timeout: int) -> list[dict[str, str]]:
+    params = urllib.parse.urlencode(
+        {"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": max_results}
+    )
+    url = "https://ru.wikipedia.org/w/api.php?" + params
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            import json as _json
+            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        raise SearchError(f"Нет соединения с Википедией: {exc}") from None
+    results: list[dict[str, str]] = []
+    for item in data.get("query", {}).get("search", []):
+        title = item.get("title", "")
+        snippet = re.sub(r"<[^>]+>", "", html.unescape(item.get("snippet", ""))).strip()
+        results.append(
+            {
+                "title": title,
+                "url": "https://ru.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_")),
+                "snippet": snippet,
+            }
+        )
     return results
 
 

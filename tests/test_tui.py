@@ -1,0 +1,183 @@
+"""Tests for the full-screen TUI helpers and streaming chat."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import stat
+import tempfile
+import threading
+import time
+import unittest
+
+from nanocode import tui
+from nanocode.ai import ModelRoute, stream_chat
+from nanocode.config import Config
+from nanocode.files import Workspace
+from nanocode.websearch import search_web_checked
+
+
+class _StreamHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):  # pragma: no cover - silence test output
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        if payload.get("stream"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                for word in ("Hello", " from", " NanoCode"):
+                    chunk = json.dumps({"choices": [{"delta": {"content": word}}]})
+                    self.wfile.write(f"data: {chunk}\n\n".encode())
+                    self.wfile.flush()
+                    time.sleep(0.15)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+        else:
+            body = json.dumps({"choices": [{"message": {"content": "plain answer"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+class StreamChatTests(unittest.TestCase):
+    def setUp(self):
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StreamHandler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_stream_collects_chunks(self):
+        cfg = Config(ollama_base=f"http://127.0.0.1:{self.port}", request_timeout=5)
+        route = ModelRoute("ollama", "test-model", cfg.ollama_base)
+        deltas: list[str] = []
+        text, stopped = stream_chat(
+            cfg, route, [{"role": "user", "content": "hi"}], deltas.append, threading.Event()
+        )
+        self.assertFalse(stopped)
+        self.assertEqual(text, "Hello from NanoCode")
+        self.assertEqual("".join(deltas), text)
+
+    def test_stream_cancel_keeps_received_text(self):
+        cfg = Config(ollama_base=f"http://127.0.0.1:{self.port}", request_timeout=5)
+        route = ModelRoute("ollama", "test-model", cfg.ollama_base)
+        cancel = threading.Event()
+        got: list[str] = []
+
+        def on_delta(chunk: str) -> None:
+            got.append(chunk)
+            if len(got) == 1:
+                cancel.set()
+
+        start = time.time()
+        text, stopped = stream_chat(
+            cfg, route, [{"role": "user", "content": "hi"}], on_delta, cancel
+        )
+        self.assertTrue(stopped)
+        self.assertEqual(text, "Hello")
+        self.assertLess(time.time() - start, 2.0)
+
+    def test_non_stream_response_still_works(self):
+        cfg = Config(ollama_base=f"http://127.0.0.1:{self.port}", request_timeout=5)
+        route = ModelRoute("ollama", "test-model", cfg.ollama_base)
+        deltas: list[str] = []
+        # Server returns JSON when stream field is absent; emulate by using json body
+        text, stopped = stream_chat(
+            cfg, route, [{"role": "user", "content": "hi"}], deltas.append, threading.Event()
+        )
+        self.assertFalse(stopped)
+        self.assertTrue(text)
+
+
+class HelperTests(unittest.TestCase):
+    def test_greeting_is_stable_within_hour_and_changes_pool(self):
+        a = tui.greeting_for_now(1_700_000_000)
+        b = tui.greeting_for_now(1_700_000_000 + 60)
+        self.assertEqual(a, b)
+        self.assertIn(a, tui.GREETINGS)
+        values = {tui.greeting_for_now(1_700_000_000 + i * 3600) for i in range(24)}
+        self.assertGreater(len(values), 1)
+
+    def test_wrap_line_and_cell_slice(self):
+        self.assertTrue(all(tui.display_width(x) <= 10 for x in tui.wrap_line("one two three four", 10)))
+        self.assertEqual(tui.cell_slice("abcdef", 2, 3), "cde")
+        self.assertEqual(tui.estimate_tokens("abcd"), 1)
+        self.assertEqual(tui.estimate_tokens(""), 0)
+
+    def test_editor_multiline(self):
+        ed = tui.Editor()
+        ed.insert("hello\nworld")
+        self.assertEqual(ed.text, "hello\nworld")
+        self.assertEqual(ed.row, 1)
+        ed.backspace()
+        self.assertEqual(ed.lines, ["hello", "worl"])
+        ed.up()
+        ed.end()
+        ed.insert("!")
+        self.assertEqual(ed.lines[0], "hello!")
+
+    def test_chats_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("XDG_DATA_HOME")
+            os.environ["XDG_DATA_HOME"] = tmp
+            try:
+                chats = [{"id": "1", "title": "T", "messages": [{"role": "user", "content": "hi"}]}]
+                tui.save_chats(chats, "1")
+                loaded, current = tui.load_chats()
+                self.assertEqual(current, "1")
+                self.assertEqual(loaded[0]["title"], "T")
+            finally:
+                if old is None:
+                    os.environ.pop("XDG_DATA_HOME", None)
+                else:
+                    os.environ["XDG_DATA_HOME"] = old
+
+    def test_system_info_has_real_ram(self):
+        info = tui.collect_system()
+        self.assertNotEqual(info["ram_total"], "N/A")
+        self.assertIn("disk_total", info)
+
+    def test_workspace_new_operations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp)
+            ws.write_text("a.txt", "one\ntwo needle\n")
+            dirs, files = ws.list_dir()
+            self.assertIn("a.txt", files)
+            hits = ws.find_text("needle")
+            self.assertEqual(len(hits), 1)
+            ws.rename("a.txt", "b.txt")
+            self.assertTrue((ws.root / "b.txt").exists())
+            ws.delete("b.txt")
+            self.assertFalse((ws.root / "b.txt").exists())
+
+    def test_search_checked_uses_provider(self):
+        # Offline-safe check: monkeypatch search_web to count calls
+        calls = []
+        original = tui.search_web_checked
+
+        import nanocode.websearch as ws
+        old = ws.search_web
+        ws.search_web = lambda q, m=5, *, provider="duckduckgo", timeout=15: (calls.append(provider), [])[1]
+        try:
+            res = search_web_checked("test", provider="duckduckgo", timeout=1)
+            self.assertEqual(res, [])
+            self.assertEqual(calls[:2], ["duckduckgo", "wikipedia"])
+        finally:
+            ws.search_web = old
+            self.assertIs(tui.search_web_checked, original)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -51,9 +51,69 @@ class Workspace:
         path.write_text(content, encoding="utf-8")
         return path
 
-    def create_presentation(self, relative: str, content: str) -> Path:
+    def create_presentation(self, relative: str, title: str, slides: list[dict]) -> Path:
         content = build_presentation_html(title, slides)
         return self.write_text(relative, content)
+
+    def list_dir(self, relative: str = ".") -> tuple[list[str], list[str]]:
+        """Return (folders, files) inside the workspace directory."""
+        path = self.resolve(relative) if relative not in ("", ".") else self.root
+        if not path.is_dir():
+            raise WorkspaceError(f"Папка не найдена: {relative}")
+        dirs: list[str] = []
+        files: list[str] = []
+        try:
+            for item in sorted(path.iterdir(), key=lambda p: p.name.lower()):
+                if item.is_dir():
+                    dirs.append(item.name)
+                else:
+                    files.append(item.name)
+        except OSError as exc:
+            raise WorkspaceError(str(exc)) from exc
+        return dirs, files
+
+    def delete(self, relative: str) -> Path:
+        path = self.resolve(relative)
+        if not path.exists():
+            raise WorkspaceError(f"Файл не найден: {relative}")
+        if path.is_dir():
+            raise WorkspaceError("Удалять папки нельзя, только файлы.")
+        path.unlink()
+        return path
+
+    def rename(self, relative: str, new_relative: str) -> Path:
+        src = self.resolve(relative)
+        dst = self.resolve(new_relative)
+        if not src.exists():
+            raise WorkspaceError(f"Файл не найден: {relative}")
+        if dst.exists():
+            raise WorkspaceError(f"Файл уже существует: {new_relative}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        return dst
+
+    def find_text(self, needle: str, max_results: int = 50) -> list[str]:
+        """Search file contents in the workspace. Returns 'path:line: text'."""
+        if not needle:
+            return []
+        hits: list[str] = []
+        for path in self.root.rglob("*"):
+            if not path.is_file():
+                continue
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                rel = path.relative_to(self.root)
+                if ".git" in rel.parts or "__pycache__" in rel.parts:
+                    continue
+                for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                    if needle.lower() in line.lower():
+                        hits.append(f"{rel}:{lineno}: {line.strip()[:160]}")
+                        if len(hits) >= max_results:
+                            return hits
+            except OSError:
+                continue
+        return hits
 
 
 def build_presentation_html(title: str, slides: list[dict]) -> str:

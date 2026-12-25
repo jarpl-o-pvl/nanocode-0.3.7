@@ -83,6 +83,11 @@ def _ask_loop(con: Console, pool) -> int:
 
 
 def _cmd_repl(cfg: Config, workspace: str | None = None) -> int:
+    from .tui import run_tui
+    return run_tui(cfg, workspace)
+
+
+def _cmd_classic(cfg: Config, workspace: str | None = None) -> int:
     return NanoCodeREPL(cfg, Console(), workspace=workspace).run()
 
 
@@ -301,6 +306,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="отключить анимации и Live-строки",
     )
+    parser.add_argument(
+        "--classic",
+        action="store_true",
+        help="запустить старый однострочный интерфейс вместо полноэкранного",
+    )
     sub = parser.add_subparsers(dest="command")
 
     ask = sub.add_parser(
@@ -355,6 +365,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="показать журнал всех 50 агентов",
     )
 
+    sub.add_parser("repl", help="старый однострочный интерфейс").add_argument(
+        "workspace", nargs="?", help="рабочая папка"
+    )
     sub.add_parser("agents", help="показать 5 ИИ и 50 агентов")
     sub.add_parser("providers", help="показать бесплатные ИИ-модели и настройку")
     sub.add_parser("setup", help="подключить бесплатный ключ OpenRouter")
@@ -371,7 +384,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         if args.command is None:
             if sys.stdin.isatty() and sys.stdout.isatty():
+                if getattr(args, "classic", False):
+                    return _cmd_classic(cfg, getattr(args, "workspace", None))
                 return _cmd_repl(cfg, getattr(args, "workspace", None))
+            parser.print_help()
+            return 0
+        if args.command == "repl":
+            if sys.stdin.isatty() and sys.stdout.isatty():
+                return _cmd_classic(cfg, getattr(args, "workspace", None) or getattr(args, "repl_workspace", None))
             parser.print_help()
             return 0
         if args.command == "ask":

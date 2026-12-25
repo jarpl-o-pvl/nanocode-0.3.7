@@ -32,6 +32,10 @@ class Config:
     pollinations_enabled: bool = True
     request_timeout: int = 45
     search_timeout: int = 15
+    ui_theme: str = "nano"
+    search_provider: str = "duckduckgo"
+    selected_model: str = ""
+    last_project: str = ""
 
     def redacted(self) -> dict:
         data = self.to_dict()
@@ -47,6 +51,10 @@ class Config:
             "pollinations_enabled": self.pollinations_enabled,
             "request_timeout": self.request_timeout,
             "search_timeout": self.search_timeout,
+            "ui_theme": self.ui_theme,
+            "search_provider": self.search_provider,
+            "selected_model": self.selected_model,
+            "last_project": self.last_project,
         }
 
 
@@ -123,6 +131,14 @@ def load_config() -> Config:
                     value = data.get(field)
                     if isinstance(value, int) and 1 <= value <= 600:
                         setattr(cfg, field, value)
+                if data.get("ui_theme") in ("nano", "light", "amber"):
+                    cfg.ui_theme = data["ui_theme"]
+                if data.get("search_provider") in ("duckduckgo", "wikipedia"):
+                    cfg.search_provider = data["search_provider"]
+                if isinstance(data.get("selected_model"), str):
+                    cfg.selected_model = data["selected_model"]
+                if isinstance(data.get("last_project"), str):
+                    cfg.last_project = data["last_project"]
     except (OSError, ValueError, TypeError):
         cfg = Config()
 

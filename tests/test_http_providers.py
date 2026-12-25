@@ -178,7 +178,7 @@ class OpenRouterHttpTests(unittest.TestCase):
             self.assertEqual(payload["model"], "nvidia/nemotron-3-ultra-550b-a55b:free")
             self.assertEqual(payload["messages"], messages)
             self.assertEqual(payload["max_tokens"], 123)
-            self.assertEqual(payload["temperature"), 0.1)
+            self.assertEqual(payload["temperature"], 0.1)
             self.assertEqual(payload["reasoning"], {"exclude": True})
             gets = [row for row in requests if row[0] == "GET"]
             self.assertTrue(any("max_price=0" in row[1] for row in gets))

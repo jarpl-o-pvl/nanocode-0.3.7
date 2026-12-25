@@ -328,7 +328,7 @@ python3 scripts/build_package.py
 
 - `packaging/nanocode-0.2.0.tar.gz`, `packaging/PKGBUILD`, `packaging/.SRCINFO` (PKGBUILD содержит публичный URL GitHub Release; логин задаётся `--github-user` или `NANOCODE_GITHUB_USER`);
 - `repo/nanocode-0.2.0-1-any.pkg.tar.zst`;
-- `repo/nanocode.db.tar.gz` and `repo/nanocode.files.tar.gz` (плюс короткие симлинки для pacman).
+- `repo/nanocode.db.tar.gz` и `repo/nanocode.files.tar.gz` (плюс короткие симлинки для pacman).
 
 Структура проекта:
 

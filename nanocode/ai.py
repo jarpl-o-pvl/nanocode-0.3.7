@@ -515,6 +515,147 @@ class AIPool:
         raise AIError("Нет доступных бесплатных моделей ИИ.")
 
 
+def stream_chat(
+    config: Config,
+    route: ModelRoute,
+    messages: list[dict[str, str]],
+    on_delta,
+    cancel,
+    *,
+    on_response=None,
+    max_tokens: int = 1200,
+    temperature: float = 0.4,
+) -> tuple[str, bool]:
+    """Stream an OpenAI-compatible chat completion.
+
+    Calls ``on_delta(text)`` for every chunk and checks ``cancel`` between
+    chunks. Returns (accumulated_text, stopped). Closing the response on
+    cancel really stops the generation; already received text is kept.
+    """
+    provider = route.provider
+    model = route.model
+    if provider == "openrouter":
+        if not config.openrouter_api_key:
+            raise AIError("Ключ OpenRouter не задан. Откройте /settings → API ключ.")
+        url = f"{config.openrouter_base}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {config.openrouter_api_key}",
+            "X-Title": APP_NAME,
+        }
+    elif provider == "ollama":
+        url = f"{config.ollama_base}/v1/chat/completions"
+        headers = {}
+    elif provider == "pollinations":
+        url = f"{config.pollinations_base}/openai"
+        headers = {}
+    else:
+        raise AIError(f"Неизвестный провайдер: {provider}")
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": True,
+    }
+    req = Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Accept": "text/event-stream, application/json",
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+            **headers,
+        },
+        method="POST",
+    )
+    label = route.provider
+    accum = ""
+    stopped = False
+    resp = None
+    try:
+        try:
+            resp = urlopen(req, timeout=max(10, config.request_timeout))
+        except HTTPError as exc:
+            raise _http_error(exc, label) from None
+        except (URLError, TimeoutError, socket.timeout, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
+        if on_response is not None:
+            on_response(resp)
+        content_type = ""
+        try:
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+        except Exception:
+            pass
+        if "json" in content_type and "event-stream" not in content_type:
+            raw = resp.read()
+            data = json.loads(raw.decode("utf-8", "replace"))
+            text = _extract_content(data, label)
+            on_delta(text)
+            return text, False
+        while True:
+            if cancel.is_set():
+                stopped = True
+                break
+            try:
+                raw_line = resp.readline()
+            except Exception:
+                if cancel.is_set():
+                    stopped = True
+                    break
+                raise AIError(f"{label}: обрыв соединения во время ответа") from None
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", "replace").strip()
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    data = json.loads(data_str)
+                except ValueError:
+                    continue
+                choices = data.get("choices") if isinstance(data, dict) else None
+                if not isinstance(choices, list) or not choices:
+                    continue
+                delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                if isinstance(delta, dict):
+                    piece = delta.get("content")
+                    if isinstance(piece, str) and piece:
+                        accum += piece
+                        on_delta(piece)
+            elif line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                    piece = _extract_content(data, label)
+                except (ValueError, AIError):
+                    continue
+                accum += piece
+                on_delta(piece)
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        if on_response is not None:
+            on_response(None)
+    if not accum.strip() and not stopped:
+        # Provider ignored streaming: retry without stream and parse once.
+        payload["stream"] = False
+        try:
+            data = _json_request(url, label=label, headers=headers, payload=payload,
+                                 timeout=max(10, config.request_timeout))
+            text = _extract_content(data, label)
+            on_delta(text)
+            return text, False
+        except AIError:
+            raise
+    return accum, stopped
+
+
 def default_providers(config: Config) -> dict[str, ChatProvider]:
     providers: dict[str, ChatProvider] = {
         "openrouter": OpenRouterProvider(

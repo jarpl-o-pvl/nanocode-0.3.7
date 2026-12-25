@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     if bp.PLACEHOLDER_USER in source_url:
         print(
             "Укажите ваш логин GitHub: python3 scripts/prepare_aur.py --github-user <логин>\n"
-            "или полный адрес: --source-url https://example.com/nanocode-0.2.0.tar.gz",
+            "или полный адрес: --source-url https://...",
             file=sys.stderr,
         )
         return 2
@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     print()
 
     if args.check:
-        if not _check_url(source_url, source_url if False else source_sha):
+        if not _check_url(source_url, source_sha):
             print("Публикация в AUR пока невозможна: сначала загрузите архив по этому URL.")
             return 3
         print()

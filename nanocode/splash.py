@@ -17,7 +17,7 @@ LOGO = (
 
 AI_NAMES = ("Planner", "Researcher", "Auditor", "Installer", "Validator")
 
-PARTICLES = ("·", "•", "◦", "∘", " ")
+PARTICLES = ("·", "•", "◦", "∘", " ")
 
 
 def _tty(console: Console) -> bool:
