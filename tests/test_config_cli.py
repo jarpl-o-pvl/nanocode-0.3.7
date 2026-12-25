@@ -74,7 +74,7 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
-        self.assertIn("0.3.11", out.getvalue())
+        self.assertIn("0.3.12", out.getvalue())
 
     def test_help_exits_zero(self):
         out = io.StringIO()

@@ -1,6 +1,6 @@
 """NanoCode: terminal AI assistant and trusted package installer."""
 
-__version__ = "0.3.11"
+__version__ = "0.3.12"
 APP_NAME = "NanoCode"
 
 AI_COUNT = 10
