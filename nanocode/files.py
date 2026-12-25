@@ -127,7 +127,7 @@ class Workspace:
         if not src.exists():
             raise WorkspaceError(f"Файл не найден: {relative}")
         if dst.exists():
-            raise WorkspaceError(f"Файл уже существует: {relative}")
+            raise WorkspaceError(f"Файл уже существует: {new_relative}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         return dst
