@@ -13,6 +13,7 @@ import time
 import unittest
 
 from nanocode import tui
+import nanocode.ai as ai_module
 from nanocode.ai import ModelRoute, stream_chat
 from nanocode.config import Config
 from nanocode.files import Workspace
@@ -146,6 +147,87 @@ class _Always413Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class _Region502Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):  # pragma: no cover - silence test output
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        body = json.dumps({
+            "error": {
+                "message": (
+                    "Classic text isn't available from your region right now. "
+                    "The current API at https://gen.pollinations.ai may work"
+                )
+            }
+        }).encode()
+        self.send_response(502)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _BackupStreamHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):  # pragma: no cover - silence test output
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for word in ("Hello", " backup"):
+                chunk = json.dumps({"choices": [{"delta": {"content": word}}]})
+                self.wfile.write(f"data: {chunk}\n\n".encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
+
+class KeylessFallbackTests(unittest.TestCase):
+    def test_stream_switches_to_backup_when_pollinations_502(self):
+        primary = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Region502Handler)
+        backup = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BackupStreamHandler)
+        p_port = primary.server_address[1]
+        b_port = backup.server_address[1]
+        threading.Thread(target=primary.serve_forever, daemon=True).start()
+        threading.Thread(target=backup.serve_forever, daemon=True).start()
+        original = ai_module.keyless_fallbacks
+        ai_module.keyless_fallbacks = lambda: [
+            ("Backup AI", f"http://127.0.0.1:{b_port}/chat/completions", "backup-model", {})
+        ]
+        try:
+            cfg = Config(
+                pollinations_base=f"http://127.0.0.1:{p_port}",
+                request_timeout=5,
+            )
+            route = ModelRoute("pollinations", "openai-fast", cfg.pollinations_base)
+            deltas: list[str] = []
+            notices: list[str] = []
+            text, stopped = stream_chat(
+                cfg, route, [{"role": "user", "content": "привет"}],
+                deltas.append, threading.Event(), on_notice=notices.append,
+            )
+            self.assertFalse(stopped)
+            self.assertEqual(text, "Hello backup")
+            self.assertEqual("".join(deltas), "Hello backup")
+            self.assertTrue(notices)
+            self.assertIn("резервный", notices[0])
+        finally:
+            ai_module.keyless_fallbacks = original
+            primary.shutdown()
+            primary.server_close()
+            backup.shutdown()
+            backup.server_close()
 
 
 class LimitAndOpsTests(unittest.TestCase):

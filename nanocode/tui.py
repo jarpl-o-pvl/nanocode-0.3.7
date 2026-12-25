@@ -835,6 +835,7 @@ class NanoTUI:
                     self.cfg, route, messages, on_delta, cancel,
                     on_response=on_resp, max_tokens=2400, temperature=0.4,
                     on_wait=lambda sec: q.put(("wait", f"Лимит бесплатного ИИ: жду {int(sec)} с…")),
+                    on_notice=lambda text: q.put(("notice", text)),
                 )
                 full_text += text
                 applied = apply_blocks(self.workspace, text)
@@ -1700,6 +1701,8 @@ class NanoTUI:
                 self._set_status(f"Ошибка: {err}"[:120], 12)
             elif kind == "wait":
                 self._set_status(event[1], 95)
+            elif kind == "notice":
+                self._set_status(event[1], 12)
             elif kind == "files_note":
                 self._add_message("assistant", "**Файлы:**\n```\n" + event[1] + "\n```")
                 self._set_status(event[1].splitlines()[0], 6)
@@ -2974,6 +2977,7 @@ class NanoTUI:
             lines = [
                 "Ключи (сохраняются в конфиг с правами 600):",
                 f"  OpenRouter:  {'задан' if self.cfg.openrouter_api_key else 'нет'}",
+                f"  Pollinations:{' задан' if self.cfg.pollinations_api_key else ' нет'}",
                 f"  Groq:        {'задан' if self.cfg.groq_api_key else 'нет'}",
                 f"  Gemini:      {'задан' if self.cfg.gemini_api_key else 'нет'}",
                 f"  Mistral:     {'задан' if self.cfg.mistral_api_key else 'нет'}",
@@ -2981,7 +2985,7 @@ class NanoTUI:
                 f"  GitHub:      {'задан' if self.cfg.github_token else 'нет'}",
                 "",
                 "Подключить из терминала:",
-                "  nanocode key openrouter | groq | gemini | mistral | cerebras | github",
+                "  nanocode key openrouter | pollinations | groq | gemini | mistral | cerebras | github",
                 "  GitHub-токен также включает GitHub Models.",
                 "",
                 "Пул: 10 ИИ-ролей, до 10 разных бесплатных моделей.",

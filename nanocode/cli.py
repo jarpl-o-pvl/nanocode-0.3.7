@@ -60,6 +60,7 @@ from .workflow import InstallWorkflow
 
 KEY_FIELDS = {
     "openrouter": "openrouter_api_key",
+    "pollinations": "pollinations_api_key",
     "groq": "groq_api_key",
     "gemini": "gemini_api_key",
     "mistral": "mistral_api_key",
@@ -68,6 +69,7 @@ KEY_FIELDS = {
 }
 KEY_HINTS = {
     "openrouter": "https://openrouter.ai/settings/keys (бесплатные модели :free)",
+    "pollinations": "https://enter.pollinations.ai/keys (если Classic API закрыт в вашем регионе)",
     "groq": "https://console.groq.com/keys (бесплатный тариф)",
     "gemini": "https://aistudio.google.com/apikey (бесплатный тариф)",
     "mistral": "https://console.mistral.ai/api-keys (бесплатный тариф)",
@@ -209,6 +211,7 @@ def _cmd_providers(_args: argparse.Namespace, cfg: Config) -> int:
     con.line()
     con.line("Как подключить 5 дополнительных ИИ и 10 разных моделей:", "bold")
     con.line("  nanocode key openrouter  — бесплатный ключ OpenRouter (до 10 моделей :free)")
+    con.line("  nanocode key pollinations — ключ Pollinations, если Classic API закрыт в регионе")
     con.line("  nanocode key groq        — Groq (бесплатный тариф)")
     con.line("  nanocode key gemini      — Google Gemini (бесплатный тариф)")
     con.line("  nanocode key mistral     — Mistral (бесплатный тариф)")

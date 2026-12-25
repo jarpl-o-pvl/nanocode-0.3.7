@@ -50,6 +50,29 @@ PREFERRED_FREE_MODELS = (
 POLLINATIONS_PROMPT_CHARS = 16_000
 POLLINATIONS_MAX_TOKENS = 1_500
 POLLINATIONS_SAFE_CHARS = POLLINATIONS_PROMPT_CHARS - 500
+# Pollinations Generation API (needs a free API key at enter.pollinations.ai).
+POLLINATIONS_GEN_URL = "https://gen.pollinations.ai/v1/chat/completions"
+POLLINATIONS_GEN_MODEL = "openai"
+
+# Keyless OpenAI-compatible backups. Pollinations Classic refuses some
+# regions (HTTP 502) and has a daily limit, so NanoCode tries these next.
+KILO_BASE = "https://ai-gateway.kilo.ai/api/v1"
+KILO_MODELS = (
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "upstage/solar-mini-4-5-free",
+)
+HORDE_BASE = "https://oai.aihorde.net/v1"
+HORDE_MODEL = "koboldcpp/L3-8B-Stheno-v3.2"
+
+
+def keyless_fallbacks() -> list[tuple[str, str, str, dict[str, str]]]:
+    """Return (label, url, model, headers) for keyless backup text providers."""
+    result: list[tuple[str, str, str, dict[str, str]]] = [
+        ("Kilo Gateway", f"{KILO_BASE}/chat/completions", model, {}) for model in KILO_MODELS
+    ]
+    result.append(("AI Horde", f"{HORDE_BASE}/chat/completions", HORDE_MODEL, {"Authorization": "Bearer 0000000000"}))
+    return result
 
 
 class AIError(Exception):
@@ -390,9 +413,15 @@ class PollinationsProvider(ChatProvider):
     label = "Pollinations (бесплатно, без ключа)"
     anonymous = True
 
-    def __init__(self, base_url: str, timeout: float = 60.0) -> None:
+    def __init__(self, base_url: str, timeout: float = 60.0, api_key: str | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.api_key = api_key
+
+    def _headers(self) -> dict[str, str]:
+        if self.api_key:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {}
 
     def list_models(self, timeout: float | None = None) -> list[str]:
         data = _json_request(
@@ -423,13 +452,44 @@ class PollinationsProvider(ChatProvider):
             "temperature": temperature,
             "max_tokens": min(max_tokens, POLLINATIONS_MAX_TOKENS),
         }
-        data = _json_request(
-            f"{self.base_url}/openai",
-            label=self.label,
-            payload=payload,
-            timeout=timeout or self.timeout,
-        )
-        return _extract_content(data, self.label)
+        if self.api_key:
+            payload["model"] = POLLINATIONS_GEN_MODEL
+            url = POLLINATIONS_GEN_URL
+        else:
+            url = f"{self.base_url}/openai"
+        try:
+            data = _json_request(
+                url,
+                label=self.label,
+                headers=self._headers(),
+                payload=payload,
+                timeout=timeout or self.timeout,
+            )
+            return _extract_content(data, self.label)
+        except AIError as first_error:
+            # Classic may refuse the region or hit its daily limit. Try the
+            # keyless backups instead of failing the request.
+            for fb_label, fb_url, fb_model, fb_headers in keyless_fallbacks():
+                fb_payload: dict[str, Any] = {
+                    "model": fb_model,
+                    "messages": payload["messages"],
+                    "temperature": temperature,
+                    "max_tokens": min(max(max_tokens, 800), POLLINATIONS_MAX_TOKENS),
+                }
+                if "kilo" in fb_url:
+                    fb_payload["reasoning"] = {"exclude": True}
+                try:
+                    data = _json_request(
+                        fb_url,
+                        label=fb_label,
+                        headers=fb_headers,
+                        payload=fb_payload,
+                        timeout=timeout or self.timeout,
+                    )
+                    return _extract_content(data, fb_label)
+                except AIError:
+                    continue
+            raise first_error
 
 
 class OllamaProvider(ChatProvider):
@@ -631,6 +691,8 @@ def _stream_target(config: Config, provider: str) -> tuple[str, dict[str, str]]:
     if provider == "ollama":
         return f"{config.ollama_base}/v1/chat/completions", {}
     if provider == "pollinations":
+        if config.pollinations_api_key:
+            return POLLINATIONS_GEN_URL, {"Authorization": f"Bearer {config.pollinations_api_key}"}
         return f"{config.pollinations_base}/openai", {}
     for name, cls, key_field, base_field, default_base, _models in EXTRA_PROVIDER_SPECS:
         if provider == name:
@@ -775,6 +837,7 @@ def stream_chat(
     *,
     on_response=None,
     on_wait=None,
+    on_notice=None,
     max_tokens: int = 1200,
     temperature: float = 0.4,
 ) -> tuple[str, bool]:
@@ -790,73 +853,113 @@ def stream_chat(
     if provider == "pollinations":
         messages = fit_messages(messages, POLLINATIONS_SAFE_CHARS)
         max_tokens = min(max_tokens, POLLINATIONS_MAX_TOKENS)
-    payload = {
+        if getattr(config, "pollinations_api_key", None):
+            model = POLLINATIONS_GEN_MODEL
+    base_payload = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
     }
+    label = provider_label(provider)
+    # Backup keyless routes (only used when Pollinations fails).
+    candidates: list[tuple[str, str, dict[str, str], dict[str, Any], bool]] = [
+        (label, url, headers, base_payload, True)
+    ]
+    if provider == "pollinations":
+        for fb_label, fb_url, fb_model, fb_headers in keyless_fallbacks():
+            fb_payload: dict[str, Any] = dict(base_payload)
+            fb_payload["model"] = fb_model
+            if "kilo" in fb_url:
+                fb_payload["reasoning"] = {"exclude": True}
+            candidates.append((fb_label, fb_url, fb_headers, fb_payload, False))
 
-    def build_request() -> Request:
+    accum = ""
+    stopped = False
+    resp = None
+    errors: list[str] = []
+
+    def build_request(c_url: str, c_headers: dict[str, str], c_payload: dict[str, Any]) -> Request:
         return Request(
-            url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            c_url,
+            data=json.dumps(c_payload, ensure_ascii=False).encode("utf-8"),
             headers={
                 "Accept": "text/event-stream, application/json",
                 "Content-Type": "application/json",
                 "User-Agent": USER_AGENT,
-                **headers,
+                **c_headers,
             },
             method="POST",
         )
 
-    label = provider_label(provider)
-    accum = ""
-    stopped = False
-    resp = None
-
-    def open_stream():
+    def open_stream(c_url: str, c_headers: dict[str, str], c_payload: dict[str, Any], c_label: str):
         try:
-            return urlopen(build_request(), timeout=max(10, config.request_timeout))
+            return urlopen(build_request(c_url, c_headers, c_payload), timeout=max(10, config.request_timeout))
         except HTTPError as exc:
-            raise _http_error(exc, label) from None
+            raise _http_error(exc, c_label) from None
         except (URLError, TimeoutError, socket.timeout, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
+            raise AIError(f"{c_label}: нет связи ({short(reason, 100)})") from None
 
     try:
-        waits = 0
-        while True:
-            try:
-                resp = open_stream()
+        active = None
+        for idx, (c_label, c_url, c_headers, c_payload, is_primary) in enumerate(candidates):
+            waits = 0
+            while active is None:
+                try:
+                    resp = open_stream(c_url, c_headers, c_payload, c_label)
+                    active = (c_label, c_url, c_headers, c_payload)
+                    break
+                except AIError as err:
+                    # Free providers allow one reply per ~45 s. Wait for the
+                    # advertised pause instead of failing the request.
+                    if (
+                        is_primary
+                        and err.status in (402, 429)
+                        and err.retry_after is not None
+                        and err.retry_after <= 90
+                        and waits < 2
+                        and not cancel.is_set()
+                    ):
+                        delay = min(90.0, max(1.0, err.retry_after + 1.0))
+                        waits += 1
+                        if on_wait is not None:
+                            on_wait(delay)
+                        if cancel.wait(delay):
+                            return "", True
+                        continue
+                    compact = fit_messages(c_payload["messages"], 6000) if err.status == 413 else None
+                    before = sum(len(m["content"]) for m in c_payload["messages"])
+                    after = sum(len(m["content"]) for m in compact) if compact else before
+                    if is_primary and compact is not None and after < before:
+                        c_payload["messages"] = compact
+                        c_payload["max_tokens"] = min(int(c_payload.get("max_tokens", 600)), 600)
+                        try:
+                            resp = open_stream(c_url, c_headers, c_payload, c_label)
+                            active = (c_label, c_url, c_headers, c_payload)
+                            break
+                        except AIError as retry_err:
+                            err = retry_err
+                    if is_primary and err.status == 413:
+                        raise err
+                    errors.append(str(err))
+                    break
+            if active is not None:
                 break
-            except AIError as err:
-                # Free providers allow one reply per ~45 s. Wait for the
-                # advertised pause instead of failing the request.
-                if (
-                    err.status in (402, 429)
-                    and err.retry_after is not None
-                    and err.retry_after <= 90
-                    and waits < 2
-                    and not cancel.is_set()
-                ):
-                    delay = min(90.0, max(1.0, err.retry_after + 1.0))
-                    waits += 1
-                    if on_wait is not None:
-                        on_wait(delay)
-                    if cancel.wait(delay):
-                        return "", True
-                    continue
-                compact = fit_messages(payload["messages"], 6000) if err.status == 413 else None
-                before = sum(len(m["content"]) for m in payload["messages"])
-                after = sum(len(m["content"]) for m in compact) if compact else before
-                if compact is None or after >= before:
-                    raise
-                payload["messages"] = compact
-                payload["max_tokens"] = min(int(payload.get("max_tokens", 600)), 600)
-                resp = open_stream()
-                break
+            if is_primary and idx + 1 < len(candidates) and on_notice is not None and not cancel.is_set():
+                on_notice("Pollinations недоступен — переключаюсь на резервный бесплатный ИИ…")
+        if active is None:
+            unique_errors = list(dict.fromkeys(errors))
+            shown = unique_errors[:1] + unique_errors[-2:]
+            text = "Не удалось получить ответ ИИ. " + " | ".join(dict.fromkeys(shown))
+            if provider == "pollinations":
+                text += (
+                    " Совет: получите бесплатный ключ Pollinations (https://enter.pollinations.ai/) "
+                    "и выполните nanocode key pollinations, или ключ OpenRouter: nanocode key openrouter."
+                )
+            raise AIError(text)
+        label, url, headers, payload = active
         if on_response is not None:
             on_response(resp)
         content_type = ""
@@ -951,6 +1054,7 @@ def default_providers(config: Config) -> dict[str, ChatProvider]:
         providers["pollinations"] = PollinationsProvider(
             config.pollinations_base,
             timeout=max(config.request_timeout, 60),
+            api_key=getattr(config, "pollinations_api_key", None),
         )
     return providers
 

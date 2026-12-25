@@ -33,6 +33,7 @@ class Config:
     openrouter_api_key: str | None = None
     openrouter_base: str = DEFAULT_OPENROUTER_BASE
     pollinations_base: str = DEFAULT_POLLINATIONS_BASE
+    pollinations_api_key: str | None = None
     ollama_base: str = DEFAULT_OLLAMA_BASE
     groq_api_key: str | None = None
     groq_base: str = DEFAULT_GROQ_BASE
@@ -57,6 +58,7 @@ class Config:
         data = self.to_dict()
         for field_name in (
             "openrouter_api_key",
+            "pollinations_api_key",
             "groq_api_key",
             "gemini_api_key",
             "mistral_api_key",
@@ -71,6 +73,7 @@ class Config:
             "openrouter_api_key": self.openrouter_api_key,
             "openrouter_base": self.openrouter_base,
             "pollinations_base": self.pollinations_base,
+            "pollinations_api_key": self.pollinations_api_key,
             "ollama_base": self.ollama_base,
             "groq_api_key": self.groq_api_key,
             "groq_base": self.groq_base,
@@ -160,6 +163,9 @@ def load_config() -> Config:
                 cfg.ollama_base = _clean_base(
                     data.get("ollama_base"), DEFAULT_OLLAMA_BASE
                 )
+                poll_key = data.get("pollinations_api_key")
+                if isinstance(poll_key, str) and poll_key.strip():
+                    cfg.pollinations_api_key = poll_key.strip()
                 for key_field in (
                     "groq_api_key",
                     "gemini_api_key",
@@ -206,6 +212,11 @@ def load_config() -> Config:
     cfg.pollinations_base = _clean_base(
         os.environ.get("NANOCODE_POLLINATIONS_BASE"), cfg.pollinations_base
     )
+    for env_name in ("NANOCODE_POLLINATIONS_API_KEY", "POLLINATIONS_API_KEY"):
+        poll_key = os.environ.get(env_name)
+        if poll_key and poll_key.strip():
+            cfg.pollinations_api_key = poll_key.strip()
+            break
     cfg.ollama_base = _clean_base(
         os.environ.get("NANOCODE_OLLAMA_BASE"), cfg.ollama_base
     )
