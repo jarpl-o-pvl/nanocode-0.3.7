@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
+from nanocode import AI_COUNT
 from nanocode.agents import AI_DUTIES, AI_TITLES
 from nanocode.ai import AIError, AIPool, AIWorker, ChatProvider, ModelRoute
 from nanocode.installer import Installer
@@ -59,14 +60,14 @@ def make_pool(
     unique: int | None = None,
     responder=None,
 ) -> tuple[AIPool, FakeProvider]:
-    """Build a five-slot pool with one or more distinct fake routes."""
+    """Build a full-slot pool with one or more distinct fake routes."""
     if provider is None:
         provider = FakeProvider(responder=responder)
     if models is None:
-        count = unique if unique is not None else 5
+        count = unique if unique is not None else AI_COUNT
         models = [f"free/model-{index}" for index in range(count)]
     workers = []
-    for slot in range(5):
+    for slot in range(AI_COUNT):
         model = models[slot % len(models)]
         workers.append(
             AIWorker(

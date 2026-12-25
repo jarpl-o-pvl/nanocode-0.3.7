@@ -240,8 +240,9 @@ class OpenRouterHttpTests(unittest.TestCase):
                 request_timeout=5,
             )
             pool = discover_pool(cfg, default_providers(cfg))
+            self.assertEqual(len(pool.workers), 10)
             self.assertEqual(pool.unique_model_count, 5)
-            self.assertEqual([w.route.provider for w in pool.workers], ["openrouter"] * 5)
+            self.assertEqual([w.route.provider for w in pool.workers], ["openrouter"] * 10)
             self.assertEqual(len({w.route.model for w in pool.workers}), 5)
             self.assertNotIn("paid/model:free", [w.route.model for w in pool.workers])
             self.assertEqual(pool.council_slots, [0, 1, 2, 3, 4])

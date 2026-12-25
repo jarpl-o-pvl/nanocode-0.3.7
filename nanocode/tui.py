@@ -24,9 +24,18 @@ import urllib.request
 from pathlib import Path
 
 from . import APP_NAME, __version__
-from .ai import AIError, AIPool, build_pool, stream_chat
+from .ai import AIError, AIPool, build_pool, provider_label, route_from_spec, stream_chat
+from .builder import (
+    apply_blocks,
+    build_system_prompt,
+    describe_result,
+    edit_file_content,
+    generate_file_content,
+)
 from .config import Config, data_dir, load_config, save_config
 from .files import Workspace, WorkspaceError
+from .github import GitHubClient, GitHubError, collect_workspace_files
+from .installer import Installer
 from .websearch import SearchError, search_web_checked
 from .ui import system_status
 
@@ -115,16 +124,37 @@ THEMES = {
     },
 }
 
-SYSTEM_PROMPT = """Ты — NanoCode, ИИ-помощник в терминале Linux.
+SYSTEM_PROMPT = """
+Ты — NanoCode, ИИ-помощник и разработчик в терминале.
 Отвечай на языке пользователя, кратко и по делу. Используй Markdown и блоки кода ```.
-Пользователь может давать команды инструментов: /read, /ls, /find, /create, /edit,
-/mv, /rm, /run, /test, /search. Не утверждай, что выполнил действие, если его не было.
+У тебя есть доступ к папке проекта: можно читать, создавать, изменять и удалять файлы.
+Правила работы с файлами описаны ниже. Если пользователь просит создать игру, сайт,
+скрипт или программу обычными словами — создай все нужные файлы сам блоками FILE.
+Команды инструментов: /read, /ls, /find, /build, /create, /edit, /mv, /rm, /run, /test,
+/search, /pkg, /gh. Не утверждай, что выполнил действие, если его не было.
 """
 
 DANGEROUS = (
     "rm -rf /", "rm -rf /*", "mkfs", "dd if=", "dd of=/dev", "shutdown", "reboot",
     "poweroff", "halt", ":(){", "> /dev/sd", "chmod -R 777 /", "mv / ",
 )
+
+_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+_.-]{0,40}$")
+_PIP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$")
+_NPM_RE = re.compile(r"^(@[a-z0-9][a-z0-9._-]{0,40}/)?[a-z0-9][a-z0-9._-]{0,79}$")
+
+GITHUB_HELP = """**GitHub-команды**
+
+- `/gh token` — сохранить токен GitHub (ввод скрыт)
+- `/gh status` — проверить токен и аккаунт
+- `/gh repos` — список репозиториев
+- `/gh branches <репо>` · `/gh commits <репо> [ветка]` — ветки и коммиты
+- `/gh get <репо> <файл>` — прочитать файл из репозитория
+- `/gh push <репо> <сообщение>` — закоммитить файлы папки проекта одним коммитом
+- `/gh branch <репо> <имя> [от]` — создать ветку
+- `/gh pr <репо> <заголовок> <ветка>` — создать pull request
+- `/gh create-repo <имя> [private]` — создать репозиторий
+"""
 
 
 def greeting_for_now(now: float | None = None) -> str:
@@ -649,19 +679,13 @@ class NanoTUI:
 
     def _pool_model(self) -> None:
         if self.cfg.selected_model:
-            spec = self.cfg.selected_model
-            if ":" in spec and spec.split(":", 1)[0] in ("openrouter", "ollama", "pollinations"):
-                prov, model = spec.split(":", 1)
-            else:
-                prov, model = "openrouter", spec
-            self.model_provider = {"openrouter": "OpenRouter", "ollama": "Ollama (локально)",
-                                   "pollinations": "Pollinations"}.get(prov, prov)
-            self.model_name = model
+            route = route_from_spec(self.cfg, self.cfg.selected_model)
+            self.model_provider = provider_label(route.provider)
+            self.model_name = route.model
             return
         if self.pool is not None:
             w = self.pool.workers[0]
-            self.model_provider = {"openrouter": "OpenRouter", "ollama": "Ollama (локально)",
-                                   "pollinations": "Pollinations"}.get(w.route.provider, w.route.provider)
+            self.model_provider = provider_label(w.route.provider)
             self.model_name = w.route.model
         elif self.pool_state in ("Проверка…",):
             self.model_name = "N/A"
@@ -727,7 +751,12 @@ class NanoTUI:
         assert cancel is not None
         try:
             self._op_done(op_analysis, "✓", "Анализ запроса")
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            messages = [
+                {
+                    "role": "system",
+                    "content": build_system_prompt(self.workspace, SYSTEM_PROMPT),
+                }
+            ]
             for m in self.chat["messages"][:-1]:
                 if m.get("role") in ("user", "assistant") and m.get("content"):
                     messages.append({"role": m["role"], "content": m["content"]})
@@ -778,29 +807,62 @@ class NanoTUI:
             def on_resp(resp):
                 self.active_resp = resp
 
-            text, stopped = stream_chat(
-                self.cfg, route, messages, on_delta, cancel,
-                on_response=on_resp, max_tokens=1400, temperature=0.4,
-            )
+            full_text = ""
+            stopped = False
+            files: list[str] = []
+            deleted: list[str] = []
+            errors: list[str] = []
+            for round_no in range(3):
+                accum["text"] = ""
+                text, stopped = stream_chat(
+                    self.cfg, route, messages, on_delta, cancel,
+                    on_response=on_resp, max_tokens=2400, temperature=0.4,
+                )
+                full_text += text
+                applied = apply_blocks(self.workspace, text)
+                files.extend(applied["files"])
+                deleted.extend(applied["deleted"])
+                errors.extend(applied["errors"])
+                if stopped or cancel.is_set():
+                    break
+                if not applied["reads"] or round_no >= 2:
+                    break
+                messages.append({"role": "assistant", "content": text})
+                contents = "\n\n".join(
+                    f"=== {item['path']} ===\n{item['content']}" for item in applied["reads"]
+                )
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Содержимое запрошенных файлов:\n" + contents +
+                        "\nТеперь верни изменённые файлы блоками === FILE: путь ===."
+                    ),
+                })
+                q.put(("delta", assistant, "\n\n"))
+                full_text += "\n\n"
+            summary = describe_result({
+                "files": list(dict.fromkeys(files)),
+                "deleted": list(dict.fromkeys(deleted)),
+                "errors": errors,
+            })
+            if summary:
+                q.put(("files_note", summary))
+                try:
+                    q.put(("stats", collect_system(str(self.workspace.root))))
+                except Exception:
+                    pass
             if not stopped:
                 self._op_done(op_gen, "✓", "Генерация ответа")
             else:
                 self._op_done(op_gen, "✕", "Генерация остановлена")
-            q.put(("done", assistant, text, stopped))
+            q.put(("done", assistant, full_text, stopped))
         except AIError as exc:
             q.put(("error", assistant, str(exc)))
 
     def _resolve_route(self):
-        from .ai import ModelRoute
         spec = self.cfg.selected_model
         if spec:
-            if ":" in spec and spec.split(":", 1)[0] in ("openrouter", "ollama", "pollinations"):
-                prov, model = spec.split(":", 1)
-            else:
-                prov, model = "openrouter", spec
-            base = {"openrouter": self.cfg.openrouter_base, "ollama": self.cfg.ollama_base,
-                    "pollinations": self.cfg.pollinations_base}.get(prov, "")
-            return ModelRoute(prov, model, base)
+            return route_from_spec(self.cfg, spec)
         if self.pool is not None:
             return self.pool.workers[0].route
         return None
@@ -915,6 +977,25 @@ class NanoTUI:
             return
         if cmd == "/files":
             self._open_files()
+            return
+        if cmd == "/build":
+            if not arg:
+                self._set_status("Использование: /build <что создать обычными словами>")
+                return
+            self._add_message("user", arg)
+            self._answer(arg)
+            return
+        if cmd == "/tree":
+            self._cmd_tree(arg)
+            return
+        if cmd == "/mkdir":
+            self._cmd_mkdir(arg)
+            return
+        if cmd == "/pkg":
+            self._cmd_pkg(arg)
+            return
+        if cmd in ("/gh", "/github"):
+            self._cmd_github(arg)
             return
         self._set_status(f"Неизвестная команда {cmd}. Введите /help")
 
@@ -1092,55 +1173,309 @@ class NanoTUI:
             self._set_status("Использование: /create <файл> <описание>")
             return
         relative, desc = parts
-        self._ai_file_action(f"Создай содержимое файла '{relative}' по запросу: {desc}. Верни только содержимое файла без пояснений и без markdown-ограждений.", relative)
+        self._ai_file_action("create", relative, desc)
 
     def _cmd_edit(self, arg: str) -> None:
-        parts = arg.split(maxsplit=2)
-        if len(parts) < 3:
+        parts = arg.split(maxsplit=1)
+        if len(parts) < 2:
             self._set_status("Использование: /edit <файл> <инструкция>")
             return
-        relative, instruction = parts[0], parts[2]
-        try:
-            current = self.workspace.read_text(relative)
-        except WorkspaceError as exc:
-            self._add_message("assistant", f"Ошибка: {exc}")
-            return
-        prompt = (f"Измени файл '{relative}' по инструкции: {instruction}.\n"
-                  f"Текущее содержимое:\n{current}\nВерни полное новое содержимое файла без пояснений и без markdown-ограждений.")
-        self._ai_file_action(prompt, relative, )
+        relative, instruction = parts
+        self._ai_file_action("edit", relative, instruction)
 
-    def _ai_file_action(self, prompt: str, relative: str) -> None:
+    def _ai_file_action(self, mode: str, relative: str, instruction: str) -> None:
         if self.busy:
             self._set_status("Дождитесь завершения текущей операции")
             return
         self.busy = True
         self.busy_start = time.perf_counter()
         self.cancel = threading.Event()
-        op = self._op(f"Файл {relative}: генерация ИИ")
-        threading.Thread(target=self._file_worker, args=(prompt, relative, op), daemon=True).start()
+        show = "генерация ИИ" if mode == "create" else "изменение ИИ"
+        op = self._op(f"Файл {relative}: {show}")
+        threading.Thread(
+            target=self._file_worker, args=(mode, relative, instruction, op), daemon=True
+        ).start()
 
-    def _file_worker(self, prompt: str, relative: str, op: int) -> None:
+    def _file_worker(self, mode: str, relative: str, instruction: str, op: int) -> None:
         q = self.q
         try:
             if self.pool is None:
                 raise AIError("Модель недоступна. Проверьте сеть или настройки.")
-            answer, route = self.pool.ask(
-                [{"role": "system", "content": "Ты помощник по файлам. Отвечай только содержимым файла."},
-                 {"role": "user", "content": prompt}],
-                preferred_slot=0, max_tokens=2000, temperature=0.3,
-            )
-            text = answer.strip()
-            if text.startswith("```"):
-                lines = text.splitlines()
-                text = "\n".join(lines[1:]) if len(lines) >= 2 else text
-                if text.endswith("```"):
-                    text = text[:-3].rstrip()
+            if mode == "edit":
+                text, route = edit_file_content(self.pool, self.workspace, relative, instruction)
+            else:
+                text, route = generate_file_content(self.pool, self.workspace, relative, instruction)
+            if not text.strip():
+                raise AIError("ИИ вернул пустой файл.")
             path = self.workspace.write_text(relative, text)
             self._op_done(op, "✓", f"Файл {relative}: сохранён")
-            q.put(("tool_message", f"Файл сохранён: `{path}`\n```\n{text[:4000]}\n```", 0))
+            q.put(("tool_message", f"Файл сохранён: `{path}` ({route.provider}:{route.model})\n```\n{text[:4000]}\n```", 0))
         except (AIError, WorkspaceError, OSError) as exc:
             self._op_done(op, "✕", f"Файл {relative}: ошибка")
             q.put(("tool_message", f"Ошибка: {exc}", 1))
+
+    def _cmd_tree(self, arg: str) -> None:
+        depth = 4
+        if arg.strip().isdigit():
+            depth = max(1, min(8, int(arg.strip())))
+        names = self.workspace.list_tree(max_depth=depth)
+        lines = [f"Папка: {self.workspace.root}", f"Файлов: {len(names)}"]
+        lines += [f"  {name}" for name in names[:300]]
+        self._add_message("assistant", "```\n" + "\n".join(lines) + "\n```")
+
+    def _cmd_mkdir(self, arg: str) -> None:
+        if not arg.strip():
+            self._set_status("Использование: /mkdir <папка>")
+            return
+        try:
+            path = self.workspace.mkdir(arg.strip())
+        except WorkspaceError as exc:
+            self._add_message("assistant", f"Ошибка: {exc}")
+            return
+        self._add_message("assistant", f"Папка создана: `{path}`")
+
+    def _cmd_pkg(self, arg: str) -> None:
+        if not arg.strip():
+            self._set_status("Использование: /pkg <имя> · /pkg pip <пакет> · /pkg npm <пакет>")
+            return
+        parts = arg.split(maxsplit=1)
+        kind = "system"
+        name = arg.strip()
+        if parts[0].lower() in ("pip", "pypi") and len(parts) == 2:
+            kind, name = "pip", parts[1].strip()
+        elif parts[0].lower() == "npm" and len(parts) == 2:
+            kind, name = "npm", parts[1].strip()
+        if kind == "system":
+            if not _PKG_RE.fullmatch(name):
+                self._add_message("assistant", "Ошибка: недопустимое имя пакета.")
+                return
+            self.modal = {
+                "type": "confirm",
+                "title": "Установить пакет?",
+                "text": f"Пакет: {name}\nМенеджер определится сам: pacman, pkg (Termux), apt, dnf и другие.",
+                "action": "pkg",
+                "arg": name,
+            }
+            self._set_status("Нужно подтверждение")
+            return
+        self._pkg_run(kind, name)
+
+    def _pkg_run(self, kind: str, name: str) -> None:
+        if self.busy:
+            self._set_status("Дождитесь завершения текущей операции")
+            return
+        if kind == "pip" and not _PIP_RE.fullmatch(name):
+            self._add_message("assistant", "Ошибка: недопустимое имя пакета pip.")
+            return
+        if kind == "npm" and not _NPM_RE.fullmatch(name):
+            self._add_message("assistant", "Ошибка: недопустимое имя пакета npm.")
+            return
+        self.busy = True
+        self.busy_start = time.perf_counter()
+        self.cancel = threading.Event()
+        op = self._op(f"Установка пакета {name}")
+        threading.Thread(target=self._pkg_worker, args=(kind, name, op), daemon=True).start()
+
+    def _pkg_worker(self, kind: str, name: str, op: int) -> None:
+        q = self.q
+        try:
+            if kind == "system":
+                result = Installer().install_generic(name)
+                if result.ok:
+                    self._op_done(op, "✓", f"Пакет {name}: установлен")
+                    q.put(("tool_message", f"Пакет установлен: `{name}`\n{result.message}", 0))
+                else:
+                    self._op_done(op, "✕", f"Пакет {name}: ошибка")
+                    q.put(("tool_message", f"Не удалось установить `{name}`: {result.message}", 1))
+                return
+            if kind == "pip":
+                argv = [sys.executable, "-m", "pip", "install", name]
+                if "com.termux" not in sys.prefix:
+                    argv.insert(4, "--user")
+            else:
+                if not shutil.which("npm"):
+                    raise RuntimeError("npm не найден. Установите Node.js (Termux: pkg install nodejs).")
+                argv = ["npm", "install", "-g", name]
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, timeout=300, cwd=str(self.workspace.root)
+            )
+            output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            block = f"```\n$ {' '.join(argv)}\n{(output or '(нет вывода)')[-1200:]}\n```"
+            if proc.returncode == 0:
+                self._op_done(op, "✓", f"Пакет {name}: установлен")
+                q.put(("tool_message", block, 0))
+            else:
+                self._op_done(op, "✕", f"Пакет {name}: код {proc.returncode}")
+                q.put(("tool_message", f"Ошибка установки `{name}` (код {proc.returncode}).\n{block}", 1))
+        except Exception as exc:
+            self._op_done(op, "✕", f"Пакет {name}: ошибка")
+            q.put(("tool_message", f"Ошибка: {exc}", 1))
+
+    def _gh_client(self) -> GitHubClient:
+        if not self.cfg.github_token:
+            raise GitHubError("Токен GitHub не задан. Введите /gh token")
+        return GitHubClient(self.cfg.github_token)
+
+    def _gh_repo_arg(self, text: str) -> tuple[str, str]:
+        tokens = text.split()
+        if tokens and "/" in tokens[0]:
+            return tokens[0], (tokens[1] if len(tokens) > 1 else "")
+        if self.cfg.github_repo:
+            return self.cfg.github_repo, (tokens[0] if tokens else "")
+        raise GitHubError("Укажите репозиторий: владелец/репо")
+
+    def _cmd_github(self, arg: str) -> None:
+        parts = arg.strip().split(maxsplit=1)
+        action = parts[0].lower() if parts else ""
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if action in ("", "help"):
+            self._add_message("assistant", GITHUB_HELP)
+            return
+        if action == "token":
+            if rest:
+                self.cfg.github_token = rest.strip()
+                try:
+                    save_config(self.cfg)
+                except Exception as exc:
+                    self._add_message("assistant", f"Ошибка: {exc}")
+                    return
+                self._add_message("assistant", "Токен GitHub сохранён (права 600).")
+            else:
+                self._open_prompt("Токен GitHub (ввод скрыт)", "", "github_token", secret=True)
+            return
+        if action == "push":
+            self._gh_push(rest)
+            return
+        self._start_gh_worker(action, rest)
+
+    def _gh_push(self, rest: str) -> None:
+        tokens = rest.split(maxsplit=1)
+        if not tokens:
+            self._set_status("Использование: /gh push <владелец/репо> <сообщение коммита>")
+            return
+        if "/" in tokens[0]:
+            repo = tokens[0]
+            message = tokens[1].strip() if len(tokens) > 1 else ""
+        else:
+            repo = self.cfg.github_repo
+            message = rest.strip()
+        if not repo:
+            self._add_message("assistant", "Укажите репозиторий: /gh push владелец/репо <сообщение коммита>")
+            return
+        if not message:
+            self._set_status("Укажите сообщение коммита")
+            return
+        files = collect_workspace_files(self.workspace)
+        if not files:
+            self._add_message("assistant", "В папке нет текстовых файлов для коммита.")
+            return
+        self.modal = {
+            "type": "confirm",
+            "title": "Коммит в GitHub",
+            "text": f"Репозиторий: {repo}\nФайлов: {len(files)}\nСообщение: {message[:60]}",
+            "action": "gh_push",
+            "arg": f"{repo}\t{message}",
+        }
+        self._set_status("Нужно подтверждение")
+
+    def _start_gh_worker(self, action: str, rest: str) -> None:
+        if self.busy:
+            self._set_status("Дождитесь завершения текущей операции")
+            return
+        self.busy = True
+        self.busy_start = time.perf_counter()
+        self.cancel = threading.Event()
+        op = self._op(f"GitHub: {action}")
+        threading.Thread(target=self._github_worker, args=(action, rest, op), daemon=True).start()
+
+    def _github_worker(self, action: str, rest: str, op: int) -> None:
+        q = self.q
+        try:
+            client = self._gh_client()
+            if action == "status":
+                user = client.whoami()
+                text = f"GitHub: {user['login']}" + (f" ({user['name']})" if user["name"] else "")
+                if user.get("html_url"):
+                    text += f"\n{user['html_url']} · публичных репозиториев: {user['public_repos']}"
+            elif action == "repos":
+                repos = client.list_repos(limit=30)
+                if not repos:
+                    text = "Репозиториев не найдено."
+                else:
+                    lines = []
+                    for repo in repos:
+                        mark = "🔒" if repo["private"] else "  "
+                        line = f"{mark} {repo['full_name']} [{repo['default_branch']}]"
+                        if repo["description"]:
+                            line += f" — {repo['description'][:60]}"
+                        lines.append(line)
+                    text = "Репозитории GitHub:\n" + "\n".join(lines)
+            elif action == "branches":
+                repo, _extra = self._gh_repo_arg(rest)
+                text = f"Ветки {repo}:\n" + "\n".join("  " + b for b in client.list_branches(repo))
+            elif action == "commits":
+                repo, branch = self._gh_repo_arg(rest)
+                commits = client.list_commits(repo, branch=branch or None, per_page=10)
+                head = f"Коммиты {repo}" + (f" [{branch}]" if branch else "") + ":"
+                if commits:
+                    text = head + "\n" + "\n".join(
+                        f"  {c['sha'][:7]} {c['date'][:10]} {c['author']}: {c['message']}" for c in commits
+                    )
+                else:
+                    text = head + "\n  (коммитов нет)"
+            elif action == "get":
+                parts = rest.split(maxsplit=1)
+                if len(parts) < 2:
+                    raise GitHubError("Использование: /gh get <репо> <путь>")
+                repo, _extra = self._gh_repo_arg(parts[0])
+                path = parts[1].strip()
+                content = client.get_file(repo, path)
+                self._op_done(op, "✓", f"GitHub: {action}")
+                q.put(("tool_message", f"`{path}` из {repo}:\n```\n{content[:6000]}\n```", 0))
+                return
+            elif action == "push":
+                fixed = rest.split("\t", 1)
+                repo = fixed[0]
+                message = fixed[1] if len(fixed) > 1 else "Update from NanoCode"
+                files = collect_workspace_files(self.workspace)
+                result = client.push_files(repo, files, message or "Update from NanoCode")
+                text = (
+                    f"Коммит {str(result.get('commit') or '')[:7]} в {result.get('branch')} ({repo})\n"
+                    f"Файлов: {len(result.get('files', []))}"
+                )
+                if result.get("url"):
+                    text += f"\n{result['url']}"
+            elif action == "branch":
+                tokens = rest.split()
+                repo, _extra = self._gh_repo_arg(tokens[0] if tokens else "")
+                if len(tokens) < 2:
+                    raise GitHubError("Использование: /gh branch <репо> <имя> [от]")
+                src = tokens[2] if len(tokens) > 2 else None
+                res = client.create_branch(repo, tokens[1], from_branch=src)
+                text = f"Ветка создана: {res['branch']} от {res['from']} ({res['sha'][:7]})"
+            elif action == "pr":
+                parts = rest.split(maxsplit=2)
+                repo, _extra = self._gh_repo_arg(parts[0] if parts else "")
+                if len(parts) < 3:
+                    raise GitHubError("Использование: /gh pr <репо> <заголовок> <ветка>")
+                res = client.create_pr(repo, parts[1], parts[2].split()[0])
+                text = f"Pull request #{res['number']} создан: {res['url']}"
+            elif action == "create-repo":
+                tokens = rest.split()
+                if not tokens:
+                    raise GitHubError("Использование: /gh create-repo <имя> [private]")
+                res = client.create_repo(tokens[0], private="private" in rest.lower())
+                if not self.cfg.github_repo:
+                    self.cfg.github_repo = res["full_name"]
+                    save_config(self.cfg)
+                text = f"Репозиторий создан: {res['full_name']} ({res['html_url']})"
+            else:
+                raise GitHubError("Неизвестное действие. Введите /gh для справки.")
+            self._op_done(op, "✓", f"GitHub: {action}")
+            q.put(("tool_message", text, 0))
+        except (GitHubError, WorkspaceError, OSError) as exc:
+            self._op_done(op, "✕", f"GitHub: {action} — ошибка")
+            q.put(("tool_message", f"Ошибка GitHub: {exc}", 1))
 
     def _start_search(self, query: str) -> None:
         if self.busy:
@@ -1202,6 +1537,25 @@ class NanoTUI:
                 items.append((f"ollama:{m}", f"Ollama · {m}"))
         except Exception:
             notes.append("Ollama: не запущен")
+        try:
+            from .ai import EXTRA_PROVIDER_SPECS, OpenAICompatProvider
+            for name, cls, key_field, base_field, default_base, default_models in EXTRA_PROVIDER_SPECS:
+                key = getattr(self.cfg, key_field, None)
+                if not key:
+                    continue
+                prov = cls(getattr(self.cfg, base_field, default_base), key, timeout=8)
+                models = []
+                try:
+                    models = prov.list_models()
+                except Exception:
+                    models = []
+                if not models:
+                    models = list(default_models)
+                for m in models[:20]:
+                    items.append((f"{name}:{m}", f"{getattr(prov, 'label', name)} · {m}"))
+            del OpenAICompatProvider
+        except Exception:
+            pass
         items.append(("pollinations:openai", "Pollinations · openai (без ключа)"))
         self.q.put(("models", items, notes))
 
@@ -1320,6 +1674,9 @@ class NanoTUI:
                 self.active_resp = None
                 self._save()
                 self._set_status(err[:80], 8)
+            elif kind == "files_note":
+                self._add_message("assistant", "**Файлы:**\n```\n" + event[1] + "\n```")
+                self._set_status(event[1].splitlines()[0], 6)
             elif kind == "search_note":
                 self._add_message("assistant", event[1], save=False)
             elif kind == "tool_message":
@@ -1582,6 +1939,10 @@ class NanoTUI:
                     self._exec_rm(arg)
                 elif action == "run":
                     self._run_command(arg)
+                elif action == "pkg":
+                    self._pkg_run("system", arg)
+                elif action == "gh_push":
+                    self._start_gh_worker("push", arg)
             elif isinstance(ch, str) and ch in ("\x1b", "q", "n", "н", "\r", "\n"):
                 self.modal = None
                 self._set_status("Отменено")
@@ -1606,6 +1967,10 @@ class NanoTUI:
                     self.cfg.openrouter_api_key = value
                     save_config(self.cfg)
                     self._set_status("Ключ сохранён (права 600)")
+                elif action == "github_token" and value:
+                    self.cfg.github_token = value
+                    save_config(self.cfg)
+                    self._set_status("Токен GitHub сохранён (права 600)")
                 elif action == "new_title" and value:
                     self._new_chat(value[:60])
                     self._save()
@@ -1747,12 +2112,24 @@ class NanoTUI:
         return []
 
     def _settings_items(self) -> list[tuple[str, str]]:
+        extra = sum(
+            1
+            for field in (
+                "groq_api_key",
+                "gemini_api_key",
+                "mistral_api_key",
+                "cerebras_api_key",
+            )
+            if getattr(self.cfg, field, None)
+        )
         return [
             ("Тема", self.cfg.ui_theme),
             ("Поисковый провайдер", self.cfg.search_provider),
             ("Модель", self.cfg.selected_model or "авто (бесплатный пул)"),
             ("API URL (OpenRouter)", self.cfg.openrouter_base),
             ("API ключ", "задан" if self.cfg.openrouter_api_key else "не задан"),
+            ("GitHub токен", "задан" if self.cfg.github_token else "не задан"),
+            ("Доп. ИИ", f"{extra} из 4 ключей (nanocode key)"),
             ("История чатов", f"{len(self.chats)} шт."),
             ("Горячие клавиши", "показать"),
             ("Закрыть", ""),
@@ -1777,8 +2154,16 @@ class NanoTUI:
         elif idx == 4:
             self._open_prompt("API ключ (ввод скрыт)", "", "api_key", secret=True)
         elif idx == 5:
-            self._open_chats()
+            self._open_prompt("Токен GitHub (ввод скрыт)", "", "github_token", secret=True)
         elif idx == 6:
+            self.modal = {
+                "type": "details",
+                "key": "providers",
+                "scroll": 0,
+            }
+        elif idx == 7:
+            self._open_chats()
+        elif idx == 8:
             self.modal = {"type": "details", "key": "hotkeys", "scroll": 0}
         else:
             self.modal = None
@@ -2558,6 +2943,24 @@ class NanoTUI:
                 lines.append("Доступные маршруты пула:")
                 for wk in self.pool.workers:
                     lines.append(f"  AI-{wk.slot + 1} {wk.title}: {wk.route.provider}:{wk.route.model}")
+        elif key == "providers":
+            title = "Дополнительные ИИ и GitHub"
+            lines = [
+                "Ключи (сохраняются в конфиг с правами 600):",
+                f"  OpenRouter:  {'задан' if self.cfg.openrouter_api_key else 'нет'}",
+                f"  Groq:        {'задан' if self.cfg.groq_api_key else 'нет'}",
+                f"  Gemini:      {'задан' if self.cfg.gemini_api_key else 'нет'}",
+                f"  Mistral:     {'задан' if self.cfg.mistral_api_key else 'нет'}",
+                f"  Cerebras:    {'задан' if self.cfg.cerebras_api_key else 'нет'}",
+                f"  GitHub:      {'задан' if self.cfg.github_token else 'нет'}",
+                "",
+                "Подключить из терминала:",
+                "  nanocode key openrouter | groq | gemini | mistral | cerebras | github",
+                "  GitHub-токен также включает GitHub Models.",
+                "",
+                "Пул: 10 ИИ-ролей, до 10 разных бесплатных моделей.",
+                "Локальный Ollama и Pollinations без ключа включаются сами.",
+            ]
         elif key == "tokens":
             title = "TOKENS LEFT · контекстное окно"
             left = max(0, ctx - used) if ctx else None
@@ -2715,21 +3118,26 @@ class NanoTUI:
 
 HELP_TEXT = """**Команды NanoCode**
 
-- `/new` — новый чат, `/chats` — список чатов (переключение, переименование, удаление)
-- `/rename <имя>`, `/del`, `/clear` — работа с текущим чатом
-- `/model` — выбрать модель и провайдера, `/settings` — настройки
-- `/search <запрос>` — настоящий веб-поиск с источниками
-- `/ls [папка]`, `/read <файл>`, `/find <текст>` — файлы проекта
+- `/new`, `/chats`, `/rename <имя>`, `/del`, `/clear` — чаты
+- `/model` — выбрать модель и провайдера, `/settings` — настройки (включая токены)
+- `/search <запрос>` — веб-поиск с источниками
+- Просто напишите обычными словами «создай игру змейка» — ИИ создаст файлы в папке проекта
+- `/build <запрос>` — то же явно: создать или изменить проект через ИИ
+- `/ls [папка]`, `/tree [глубина]`, `/read <файл>`, `/find <текст>` — файлы проекта
 - `/create <файл> <описание>`, `/edit <файл> <инструкция>` — создать/изменить файл через ИИ
-- `/mv <файл> <новое>`, `/rm <файл>` — переименовать/удалить (с подтверждением)
+- `/mkdir <папка>`, `/mv <файл> <новое>`, `/rm <файл>` — папки, переименование, удаление
 - `/run <команда>` — выполнить команду Linux (опасные — с подтверждением)
 - `/test` — запустить тесты проекта
+- `/pkg <имя>` — скачать и установить пакет (pacman, pkg в Termux, apt, dnf…); `/pkg pip <имя>`, `/pkg npm <имя>`
+- `/gh` — GitHub: `/gh token`, `/gh status`, `/gh repos`, `/gh commits <репо>`, `/gh push <репо> <сообщение>`, `/gh branch`, `/gh pr`, `/gh create-repo`
 - `/copy` — скопировать последний блок кода
 - `/status`, `/exit`
 
+**Файлы проекта:** при выборе папки ИИ может читать, создавать, изменять и удалять файлы только внутри неё. Созданные файлы видны в чате и в папке.
+
 **Клавиши:** Enter — отправить · Shift+Enter — строка · Tab — чат/ввод · Ctrl+C — стоп · Ctrl+Y — копировать код · Ctrl+N — новый чат · Ctrl+F — настройки · F5 — STOP.
 
-**Лог:** клик по EXECUTION LOG или Enter не нужен — свёрнут/развёрнут по клику мышью.
+**Лог:** клик по EXECUTION LOG сворачивает/разворачивает журнал.
 """
 
 

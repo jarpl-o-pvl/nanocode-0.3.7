@@ -71,8 +71,8 @@ class MinecraftWorkflowTests(unittest.TestCase):
             [["sudo", "pacman", "-S", "--needed", "--noconfirm", "prismlauncher"]],
         )
         self.assertIn("Сленг распознан", text)
-        self.assertIn("25 агентов", text)
-        self.assertIn("5 ИИ-ролей", text)
+        self.assertIn("50 агентов", text)
+        self.assertIn("10 ИИ-ролей", text)
         self.assertIn("★ рекомендуется", text)
         self.assertIn("1. prismlauncher", text)
         self.assertIn("2. modrinth-app", text)
@@ -81,11 +81,11 @@ class MinecraftWorkflowTests(unittest.TestCase):
         self.assertIn("Выберите вариант", text)
         self.assertIn("Выполнить установку?", text)
         self.assertIn("Готово: prismlauncher", text)
-        self.assertIn("Агенты: 50 (5 ИИ × 10)", text)
-        self.assertIn("поиск 25/25", text)
-        self.assertIn("анализ 15/15", text)
-        self.assertIn("уникальных бесплатных моделей: 5 из 5", text)
-        self.assertIn("уникальных моделей: 5 из 5", text)
+        self.assertIn("Агенты: 100 (10 ИИ × 10)", text)
+        self.assertIn("поиск 50/50", text)
+        self.assertIn("анализ 25/30", text)
+        self.assertIn("уникальных бесплатных моделей: 5 из 10", text)
+        self.assertIn("уникальных моделей: 5 из 10", text)
 
         # All five distinct free models were called once, in parallel council.
         self.assertEqual(len(provider.calls), 5)
@@ -93,15 +93,15 @@ class MinecraftWorkflowTests(unittest.TestCase):
             {model for model, _messages in provider.calls},
             {f"free/model-{index}" for index in range(5)},
         )
-        self.assertEqual(len(search.calls), 25)
+        self.assertEqual(len(search.calls), 50)
         opinion_lines = [
             line for line in text.splitlines() if line.startswith("  AI-") and "→ prismlauncher" in line
         ]
         self.assertEqual(len(opinion_lines), 5)
         self.assertTrue(any("AI-5" in line for line in opinion_lines))
 
-        # Verbose journal lists all 50 concrete agent IDs.
-        journal_section = text.split("Журнал 50 агентов:", 1)[1]
+        # Verbose journal lists all 100 concrete agent IDs.
+        journal_section = text.split("Журнал 100 агентов:", 1)[1]
         journal_lines = [
             line.strip()
             for line in journal_section.splitlines()
@@ -109,14 +109,14 @@ class MinecraftWorkflowTests(unittest.TestCase):
             and any(part in line for part in ("-scout-", "-think-", "-run-"))
             and ": " in line
         ]
-        self.assertEqual(len(journal_lines), 50)
+        self.assertEqual(len(journal_lines), 100)
         self.assertIn("ai1-scout-1", text)
-        self.assertIn("ai5-run-executor", text)
+        self.assertIn("ai10-run-executor", text)
         # Only one executor actually launched a command; the rest were skipped.
         self.assertEqual(sum(1 for line in journal_lines if "-run-executor: done" in line), 1)
-        self.assertEqual(sum(1 for line in journal_lines if "-run-executor: skipped" in line), 4)
-        self.assertEqual(sum(1 for line in journal_lines if "-scout-" in line and ": done" in line), 25)
-        self.assertEqual(sum(1 for line in journal_lines if "-think-" in line and ": done" in line), 15)
+        self.assertEqual(sum(1 for line in journal_lines if "-run-executor: skipped" in line), 9)
+        self.assertEqual(sum(1 for line in journal_lines if "-scout-" in line and ": done" in line), 50)
+        self.assertEqual(sum(1 for line in journal_lines if "-think-" in line and ": done" in line), 25)
 
     def test_choose_aur_alternative_then_decline_runs_nothing(self):
         pool, _provider = make_pool(unique=5, responder=prism_json)
@@ -134,7 +134,7 @@ class MinecraftWorkflowTests(unittest.TestCase):
         self.assertIn("Выбран пакет из AUR", text)
         self.assertIn("minecraft-launcher", text)
         self.assertIn("Установка отменена", text)
-        self.assertIn("пропущено 10", text)
+        self.assertIn("пропущено 25", text)
 
     def test_cancel_at_launcher_prompt(self):
         pool, _provider = make_pool(unique=5, responder=prism_json)
@@ -314,7 +314,7 @@ class SafetyAndFailureWorkflowTests(unittest.TestCase):
         self.assertEqual(provider.calls, [])
         self.assertEqual(installer.runs, [])
         self.assertIn("Ничего надёжного не найдено", err.getvalue())
-        self.assertIn("Агенты: 50 (5 ИИ × 10)", out.getvalue())
+        self.assertIn("Агенты: 100 (10 ИИ × 10)", out.getvalue())
 
     def test_question_is_not_installed(self):
         pool, provider = make_pool(unique=5, responder=prism_json)
@@ -329,7 +329,7 @@ class SafetyAndFailureWorkflowTests(unittest.TestCase):
         self.assertEqual(provider.calls, [])
         self.assertEqual(installer.runs, [])
         self.assertIn("похоже на вопрос", out.getvalue())
-        self.assertIn("пропущено 50", out.getvalue())
+        self.assertIn("пропущено 100", out.getvalue())
 
     def test_invalid_ai_choice_is_ignored(self):
         def responder(model, messages):
@@ -375,10 +375,10 @@ class SingleAnonymousModelWorkflowTests(unittest.TestCase):
         self.assertEqual(code, 0, err.getvalue() + text)
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(provider.calls[0][0], "openai-fast")
-        self.assertIn("голосов ИИ: 1; уникальных моделей: 1 из 5", text)
+        self.assertIn("голосов ИИ: 1; уникальных моделей: 1 из 10", text)
         self.assertIn("AI-1", text)
         self.assertIn("без отдельного голоса", text)
-        self.assertIn("уникальных бесплатных моделей: 1 из 5", text)
+        self.assertIn("уникальных бесплатных моделей: 1 из 10", text)
         self.assertEqual(installer.runs[0][-1], "prismlauncher")
 
     def test_unknown_request_reuses_one_call_for_interpreter(self):

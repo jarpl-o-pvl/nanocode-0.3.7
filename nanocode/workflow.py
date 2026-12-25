@@ -193,8 +193,8 @@ class InstallWorkflow:
 
         # ---------------------------------------------------------- scouts
         scouts = assign_scout_queries(agents, intent)
-        con.step("Поиск: 25 агентов ищут пакеты в официальных репозиториях Arch и AUR…")
-        con.log(f"Поиск: 25 агентов, запрос «{intent.app_query}»")
+        con.step(f"Поиск: {len(scouts)} агентов ищут пакеты в официальных репозиториях Arch и AUR…")
+        con.log(f"Поиск: {len(scouts)} агентов, запрос «{intent.app_query}»")
         found: list[Candidate] = []
 
         def scout_job(agent: Agent) -> list[Candidate]:
@@ -222,11 +222,11 @@ class InstallWorkflow:
             unique.setdefault(candidate.key, candidate)
         candidates = list(unique.values())
         con.info(
-            f"Поиск завершён: {sum(1 for a in scouts if a.status == 'done')}/25 агентов, "
+            f"Поиск завершён: {sum(1 for a in scouts if a.status == 'done')}/{len(scouts)} агентов, "
             f"{len(candidates)} уникальных пакетов."
         )
         con.log(
-            f"Поиск завершён: {sum(1 for a in scouts if a.status == 'done')}/25 агентов, "
+            f"Поиск завершён: {sum(1 for a in scouts if a.status == 'done')}/{len(scouts)} агентов, "
             f"{len(candidates)} уникальных пакетов"
         )
 
@@ -244,7 +244,10 @@ class InstallWorkflow:
             return 2
 
         # --------------------------------------------------------- thinkers
-        con.step("Анализ: 15 агентов и 5 ИИ-ролей оценивают варианты…")
+        thinker_total = sum(1 for agent in agents if agent.kind == "thinker")
+        con.step(
+            f"Анализ: {thinker_total} агентов и {len(self.pool.workers)} ИИ-ролей оценивают варианты…"
+        )
         route_owner = self.pool.route_owner()
         unique_count = self.pool.unique_model_count
         skip_reasons: dict[int, str] = {}
@@ -330,11 +333,11 @@ class InstallWorkflow:
         opinion_list = [opinions[slot] for slot in sorted(opinions)]
         con.log(
             f"Анализ завершён: голосов ИИ {len(opinion_list)}, "
-            f"уникальных моделей {unique_count} из 5"
+            f"уникальных моделей {unique_count} из {len(self.pool.workers)}"
         )
         con.info(
-            f"Анализ завершён: {sum(1 for a in thinkers if a.status == 'done')}/15 агентов; "
-            f"голосов ИИ: {len(opinion_list)}; уникальных моделей: {unique_count} из 5."
+            f"Анализ завершён: {sum(1 for a in thinkers if a.status == 'done')}/{len(thinkers)} агентов; "
+            f"голосов ИИ: {len(opinion_list)}; уникальных моделей: {unique_count} из {len(self.pool.workers)}."
         )
         analyst_errors = {
             agent.supervisor: agent.detail
@@ -356,11 +359,12 @@ class InstallWorkflow:
                 con.dim(f"  {label} — ошибка: {analyst_errors[slot]}")
             else:
                 con.dim(f"  {label} — голос не получен")
-        if unique_count < 5:
+        if unique_count < len(self.pool.workers):
             con.dim(
-                "  Подсказка: 5 ИИ-ролей работают, но уникальных бесплатных моделей сейчас "
-                f"{unique_count}. Для 5 разных ИИ выполните «nanocode setup» (бесплатный ключ "
-                "OpenRouter) или запустите Ollama с моделями."
+                f"  Подсказка: {len(self.pool.workers)} ИИ-ролей работают, но уникальных бесплатных моделей сейчас "
+                f"{unique_count}. Для {len(self.pool.workers)} разных ИИ выполните «nanocode setup» (бесплатный ключ "
+                "OpenRouter), «nanocode key <провайдер>» (Groq, Gemini, Mistral, Cerebras, GitHub) "
+                "или запустите Ollama с моделями."
             )
 
         ranked = apply_ai_votes(top, opinion_list)
@@ -680,22 +684,23 @@ class InstallWorkflow:
         counts = summarize_agents(agents)
         if self.verbose:
             con.line()
-            con.line("Журнал 50 агентов:", "bold")
+            con.line(f"Журнал {len(agents)} агентов:", "bold")
             for agent in agents:
                 con.line(f"  {agent.id}: {agent.status} — {agent.detail or '—'}")
         by_kind = counts["by_kind"]
         con.line()
         con.line(
             "Агенты: "
-            f"{counts['total']} (5 ИИ × 10) · "
-            f"поиск {by_kind['scout']['done']}/25, "
-            f"анализ {by_kind['thinker']['done']}/15, "
-            f"установка {by_kind['runner']['done']}/10 · "
+            f"{counts['total']} ({len(self.pool.workers)} ИИ × 10) · "
+            f"поиск {by_kind['scout']['done']}/{by_kind['scout']['total']}, "
+            f"анализ {by_kind['thinker']['done']}/{by_kind['thinker']['total']}, "
+            f"установка {by_kind['runner']['done']}/{by_kind['runner']['total']} · "
             f"ошибок {counts['error']}, пропущено {counts['skipped']}",
             "dim",
         )
         con.dim(
-            f"ИИ-роли: 5 · уникальных бесплатных моделей: {self.pool.unique_model_count} из 5"
+            f"ИИ-роли: {len(self.pool.workers)} · уникальных бесплатных моделей: "
+            f"{self.pool.unique_model_count} из {len(self.pool.workers)}"
         )
 
 

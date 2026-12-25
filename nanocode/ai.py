@@ -10,9 +10,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from . import APP_NAME, __version__
+from . import AI_COUNT, APP_NAME, __version__
 from .agents import AI_DUTIES, AI_TITLES
-from .config import Config
+from .config import (
+    Config,
+    DEFAULT_CEREBRAS_BASE,
+    DEFAULT_GEMINI_BASE,
+    DEFAULT_GITHUB_MODELS_BASE,
+    DEFAULT_GROQ_BASE,
+    DEFAULT_MISTRAL_BASE,
+)
 from .utils import short
 
 USER_AGENT = f"{APP_NAME}/{__version__}"
@@ -413,6 +420,159 @@ class ModelRoute:
         return f"{self.provider}:{self.model}"
 
 
+class OpenAICompatProvider(ChatProvider):
+    """Keyed OpenAI-compatible provider (Groq, Gemini, Mistral, Cerebras, GitHub Models)."""
+
+    anonymous = False
+
+    def __init__(self, base_url: str, api_key: str, timeout: float = 45.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "X-Title": APP_NAME,
+        }
+
+    def list_models(self, timeout: float | None = None) -> list[str]:
+        data = _json_request(
+            f"{self.base_url}/models",
+            label=self.label,
+            headers=self._headers(),
+            timeout=timeout or min(self.timeout, 20.0),
+        )
+        rows = data.get("data") if isinstance(data, dict) else data
+        result: list[str] = []
+        if isinstance(rows, list):
+            for item in rows:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    result.append(item["id"])
+        return result
+
+    def chat(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int = 512,
+        temperature: float = 0.2,
+        timeout: float | None = None,
+    ) -> str:
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        data = _json_request(
+            f"{self.base_url}/chat/completions",
+            label=self.label,
+            headers=self._headers(),
+            payload=payload,
+            timeout=timeout or self.timeout,
+        )
+        return _extract_content(data, self.label)
+
+
+class GroqProvider(OpenAICompatProvider):
+    name = "groq"
+    label = "Groq"
+
+
+class GeminiProvider(OpenAICompatProvider):
+    name = "gemini"
+    label = "Google Gemini"
+
+
+class MistralProvider(OpenAICompatProvider):
+    name = "mistral"
+    label = "Mistral"
+
+
+class CerebrasProvider(OpenAICompatProvider):
+    name = "cerebras"
+    label = "Cerebras"
+
+
+class GitHubModelsProvider(OpenAICompatProvider):
+    name = "github_models"
+    label = "GitHub Models"
+
+
+# name, class, key field in Config, base field in Config, default base, first model
+EXTRA_PROVIDER_SPECS: tuple[tuple[str, type[OpenAICompatProvider], str, str, str, tuple[str, ...]], ...] = (
+    ("groq", GroqProvider, "groq_api_key", "groq_base", DEFAULT_GROQ_BASE, ("llama-3.3-70b-versatile",)),
+    ("gemini", GeminiProvider, "gemini_api_key", "gemini_base", DEFAULT_GEMINI_BASE, ("gemini-2.0-flash",)),
+    ("mistral", MistralProvider, "mistral_api_key", "mistral_base", DEFAULT_MISTRAL_BASE, ("mistral-small-latest",)),
+    ("cerebras", CerebrasProvider, "cerebras_api_key", "cerebras_base", DEFAULT_CEREBRAS_BASE, ("llama-3.3-70b",)),
+    ("github_models", GitHubModelsProvider, "github_token", "github_models_base", DEFAULT_GITHUB_MODELS_BASE, ("openai/gpt-4o-mini",)),
+)
+
+PROVIDER_LABELS: dict[str, str] = {
+    "openrouter": "OpenRouter",
+    "ollama": "Ollama (локально)",
+    "pollinations": "Pollinations",
+    "groq": "Groq",
+    "gemini": "Google Gemini",
+    "mistral": "Mistral",
+    "cerebras": "Cerebras",
+    "github_models": "GitHub Models",
+}
+
+
+def provider_label(name: str) -> str:
+    return PROVIDER_LABELS.get(name, name)
+
+
+def provider_base(config: Config, name: str) -> str:
+    if name == "openrouter":
+        return config.openrouter_base
+    if name == "ollama":
+        return config.ollama_base
+    if name == "pollinations":
+        return config.pollinations_base
+    for spec_name, _cls, _key, base_field, default_base, _models in EXTRA_PROVIDER_SPECS:
+        if name == spec_name:
+            return getattr(config, base_field, default_base)
+    return ""
+
+
+def route_from_spec(config: Config, spec: str) -> ModelRoute:
+    """Parse 'provider:model' (or a bare model for OpenRouter) into a route."""
+    spec = (spec or "").strip()
+    provider, model = "openrouter", spec
+    if ":" in spec:
+        head, tail = spec.split(":", 1)
+        if head in PROVIDER_LABELS and tail:
+            provider, model = head, tail
+    return ModelRoute(provider, model, provider_base(config, provider))
+
+
+def _stream_target(config: Config, provider: str) -> tuple[str, dict[str, str]]:
+    if provider == "openrouter":
+        if not config.openrouter_api_key:
+            raise AIError("Ключ OpenRouter не задан. Откройте /settings → API ключ.")
+        return (
+            f"{config.openrouter_base}/chat/completions",
+            {"Authorization": f"Bearer {config.openrouter_api_key}", "X-Title": APP_NAME},
+        )
+    if provider == "ollama":
+        return f"{config.ollama_base}/v1/chat/completions", {}
+    if provider == "pollinations":
+        return f"{config.pollinations_base}/openai", {}
+    for name, cls, key_field, base_field, default_base, _models in EXTRA_PROVIDER_SPECS:
+        if provider == name:
+            key = getattr(config, key_field, None)
+            if not key:
+                hint = "github" if name == "github_models" else name
+                raise AIError(f"{cls.label}: ключ не задан. Выполните: nanocode key {hint}")
+            base = getattr(config, base_field, default_base).rstrip("/")
+            return f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "X-Title": APP_NAME}
+    raise AIError(f"Неизвестный провайдер: {provider}")
+
+
 @dataclass
 class AIWorker:
     slot: int
@@ -432,8 +592,8 @@ class AIPool:
         *,
         discovery_notes: list[str] | None = None,
     ) -> None:
-        if len(workers) != 5:
-            raise ValueError("AIPool requires exactly five AI workers")
+        if len(workers) < 1:
+            raise ValueError("AIPool requires at least one AI worker")
         self.workers = workers
         self.fallback = list(fallback or [])
         self.discovery_notes = list(discovery_notes or [])
@@ -534,22 +694,7 @@ def stream_chat(
     """
     provider = route.provider
     model = route.model
-    if provider == "openrouter":
-        if not config.openrouter_api_key:
-            raise AIError("Ключ OpenRouter не задан. Откройте /settings → API ключ.")
-        url = f"{config.openrouter_base}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {config.openrouter_api_key}",
-            "X-Title": APP_NAME,
-        }
-    elif provider == "ollama":
-        url = f"{config.ollama_base}/v1/chat/completions"
-        headers = {}
-    elif provider == "pollinations":
-        url = f"{config.pollinations_base}/openai"
-        headers = {}
-    else:
-        raise AIError(f"Неизвестный провайдер: {provider}")
+    url, headers = _stream_target(config, provider)
     payload = {
         "model": model,
         "messages": messages,
@@ -568,7 +713,7 @@ def stream_chat(
         },
         method="POST",
     )
-    label = route.provider
+    label = provider_label(provider)
     accum = ""
     stopped = False
     resp = None
@@ -665,6 +810,11 @@ def default_providers(config: Config) -> dict[str, ChatProvider]:
         ),
         "ollama": OllamaProvider(config.ollama_base),
     }
+    for name, cls, key_field, base_field, default_base, _models in EXTRA_PROVIDER_SPECS:
+        key = getattr(config, key_field, None)
+        if key:
+            base = getattr(config, base_field, default_base)
+            providers[name] = cls(base, key, timeout=config.request_timeout)
     if config.pollinations_enabled:
         providers["pollinations"] = PollinationsProvider(
             config.pollinations_base,
@@ -677,69 +827,112 @@ def discover_pool(
     config: Config,
     providers: dict[str, ChatProvider] | None = None,
 ) -> AIPool:
-    """Find free models and fill five AI supervisor slots.
+    """Find free models and fill the AI supervisor slots.
 
-    Order: OpenRouter zero-priced :free models, local Ollama models, then the
-    keyless anonymous Pollinations Classic model as a fallback. Slots beyond
-    the number of unique routes repeat a route, and the council asks each
-    unique route only once.
+    Sources are mixed round-robin: OpenRouter zero-priced :free models, the
+    five extra keyed providers (Groq, Gemini, Mistral, Cerebras, GitHub
+    Models), local Ollama models, and the keyless Pollinations model as a
+    last-resort fallback. Repeated routes are allowed when fewer unique routes
+    exist, and the council asks each unique route only once.
     """
     providers = providers if providers is not None else default_providers(config)
     notes: list[str] = []
-    ordered: list[tuple[ModelRoute, ChatProvider]] = []
+    groups: list[list[tuple[ModelRoute, ChatProvider]]] = []
     seen: set[str] = set()
 
-    def add(route: ModelRoute, provider: ChatProvider) -> None:
+    def build_group() -> list[tuple[ModelRoute, ChatProvider]]:
+        return []
+
+    def add(group: list[tuple[ModelRoute, ChatProvider]], route: ModelRoute, provider: ChatProvider) -> None:
         if route.id not in seen:
             seen.add(route.id)
-            ordered.append((route, provider))
+            group.append((route, provider))
 
     openrouter = providers.get("openrouter")
     if config.openrouter_api_key and isinstance(openrouter, OpenRouterProvider):
+        group = build_group()
         try:
             free_models = openrouter.list_free_models()
             if not free_models:
                 notes.append("OpenRouter не вернул бесплатных :free моделей с нулевой ценой.")
             for model in free_models:
-                add(ModelRoute("openrouter", model, config.openrouter_base), openrouter)
+                add(group, ModelRoute("openrouter", model, config.openrouter_base), openrouter)
         except AIError as exc:
             notes.append(f"OpenRouter недоступен: {short(exc, 140)}")
+        if group:
+            groups.append(group)
     elif "openrouter" in providers and not config.openrouter_api_key:
         notes.append("Ключ OpenRouter не задан: доступна одна анонимная модель Pollinations.")
+
+    for name, cls, _key_field, _base_field, _default_base, default_models in EXTRA_PROVIDER_SPECS:
+        provider = providers.get(name)
+        if not isinstance(provider, OpenAICompatProvider):
+            continue
+        group = build_group()
+        models: list[str] = []
+        try:
+            models = provider.list_models(timeout=min(config.request_timeout, 15.0))
+        except AIError as exc:
+            notes.append(f"{cls.label} недоступен: {short(exc, 120)}")
+        if not models:
+            models = list(default_models)
+        for model in models[:6]:
+            add(group, ModelRoute(name, model, provider.base_url), provider)
+        if group:
+            groups.append(group)
 
     ollama = providers.get("ollama")
     if isinstance(ollama, OllamaProvider):
         try:
-            for model in ollama.list_models(timeout=1.5)[:3]:
-                add(ModelRoute("ollama", model, config.ollama_base), ollama)
+            models = ollama.list_models(timeout=1.5)[:3]
+            if models:
+                group = build_group()
+                for model in models:
+                    add(group, ModelRoute("ollama", model, config.ollama_base), ollama)
+                if group:
+                    groups.append(group)
         except AIError:
             pass  # Local Ollama is optional and usually not running.
+
+    ordered: list[tuple[ModelRoute, ChatProvider]] = []
+    if groups:
+        longest = max(len(group) for group in groups)
+        for index in range(longest):
+            for group in groups:
+                if index < len(group):
+                    ordered.append(group[index])
 
     pollinations = providers.get("pollinations")
     poll_binding: tuple[ModelRoute, ChatProvider] | None = None
     if isinstance(pollinations, PollinationsProvider):
         poll_route = ModelRoute("pollinations", "openai-fast", config.pollinations_base)
         poll_binding = (poll_route, pollinations)
-        add(poll_route, pollinations)
 
-    if not ordered:
+    if not ordered and poll_binding is None:
         raise AIError(
             "Нет доступных бесплатных моделей. Включите Pollinations, "
             "запустите Ollama или задайте бесплатный ключ OpenRouter."
         )
 
-    primary = ordered[:5]
-    while len(primary) < 5:
-        # Only possible when Pollinations is disabled and fewer than 5 unique
-        # free models exist. The same free route then serves several roles.
-        primary.append(ordered[len(primary) % len(ordered)])
+    primary = ordered[:AI_COUNT]
+    cycle: list[tuple[ModelRoute, ChatProvider]] = list(ordered)
+    if poll_binding is not None:
+        cycle.append(poll_binding)
+    while len(primary) < AI_COUNT:
+        # Fewer unique routes than AI roles: the same free route serves
+        # several roles, and the council asks each unique route only once.
+        primary.append(cycle[len(primary) % len(cycle)])
 
-    fallback: list[tuple[ModelRoute, ChatProvider]] = list(ordered[5:])
-    if poll_binding and poll_binding[0].id not in {route.id for route, _ in primary}:
-        fallback.append(poll_binding)
-    for binding in primary:
-        if binding[0].id not in {route.id for route, _ in fallback}:
-            fallback.append(binding)
+    fallback: list[tuple[ModelRoute, ChatProvider]] = []
+    candidates = list(ordered[AI_COUNT:])
+    if poll_binding is not None:
+        candidates.append(poll_binding)
+    candidates.extend(primary)
+    fallback_ids: set[str] = set()
+    for route, provider in candidates:
+        if route.id not in fallback_ids:
+            fallback_ids.add(route.id)
+            fallback.append((route, provider))
 
     workers = [
         AIWorker(
@@ -762,13 +955,24 @@ __all__ = [
     "AIError",
     "AIPool",
     "AIWorker",
+    "CerebrasProvider",
     "ChatProvider",
+    "EXTRA_PROVIDER_SPECS",
+    "GeminiProvider",
+    "GitHubModelsProvider",
+    "GroqProvider",
+    "MistralProvider",
     "ModelRoute",
     "OllamaProvider",
+    "OpenAICompatProvider",
     "OpenRouterProvider",
     "PollinationsProvider",
+    "PROVIDER_LABELS",
     "build_pool",
     "default_providers",
     "discover_pool",
     "filter_free_openrouter_models",
+    "provider_base",
+    "provider_label",
+    "route_from_spec",
 ]

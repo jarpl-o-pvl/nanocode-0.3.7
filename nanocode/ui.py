@@ -548,8 +548,8 @@ def system_status() -> dict:
     # Disk
     try:
         usage = _shutil.disk_usage(os.getcwd())
-        info["disk_used"] = _fmt_bytes(usage.used)
         info["disk_total"] = _fmt_bytes(usage.total)
+        info["disk_used"] = _fmt_bytes(usage.used)
         info["disk_percent"] = f"{usage.used / usage.total * 100:.0f}%" if usage.total else "N/A"
     except OSError:
         pass

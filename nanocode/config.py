@@ -15,6 +15,11 @@ from . import APP_NAME
 DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_POLLINATIONS_BASE = "https://text.pollinations.ai"
 DEFAULT_OLLAMA_BASE = "http://127.0.0.1:11434"
+DEFAULT_GROQ_BASE = "https://api.groq.com/openai/v1"
+DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_MISTRAL_BASE = "https://api.mistral.ai/v1"
+DEFAULT_CEREBRAS_BASE = "https://api.cerebras.ai/v1"
+DEFAULT_GITHUB_MODELS_BASE = "https://models.github.ai/inference"
 
 
 class ConfigError(Exception):
@@ -29,6 +34,17 @@ class Config:
     openrouter_base: str = DEFAULT_OPENROUTER_BASE
     pollinations_base: str = DEFAULT_POLLINATIONS_BASE
     ollama_base: str = DEFAULT_OLLAMA_BASE
+    groq_api_key: str | None = None
+    groq_base: str = DEFAULT_GROQ_BASE
+    gemini_api_key: str | None = None
+    gemini_base: str = DEFAULT_GEMINI_BASE
+    mistral_api_key: str | None = None
+    mistral_base: str = DEFAULT_MISTRAL_BASE
+    cerebras_api_key: str | None = None
+    cerebras_base: str = DEFAULT_CEREBRAS_BASE
+    github_token: str | None = None
+    github_models_base: str = DEFAULT_GITHUB_MODELS_BASE
+    github_repo: str = ""
     pollinations_enabled: bool = True
     request_timeout: int = 45
     search_timeout: int = 15
@@ -39,7 +55,15 @@ class Config:
 
     def redacted(self) -> dict:
         data = self.to_dict()
-        data["openrouter_api_key"] = "***" if self.openrouter_api_key else None
+        for field_name in (
+            "openrouter_api_key",
+            "groq_api_key",
+            "gemini_api_key",
+            "mistral_api_key",
+            "cerebras_api_key",
+            "github_token",
+        ):
+            data[field_name] = "***" if data.get(field_name) else None
         return data
 
     def to_dict(self) -> dict:
@@ -48,6 +72,17 @@ class Config:
             "openrouter_base": self.openrouter_base,
             "pollinations_base": self.pollinations_base,
             "ollama_base": self.ollama_base,
+            "groq_api_key": self.groq_api_key,
+            "groq_base": self.groq_base,
+            "gemini_api_key": self.gemini_api_key,
+            "gemini_base": self.gemini_base,
+            "mistral_api_key": self.mistral_api_key,
+            "mistral_base": self.mistral_base,
+            "cerebras_api_key": self.cerebras_api_key,
+            "cerebras_base": self.cerebras_base,
+            "github_token": self.github_token,
+            "github_models_base": self.github_models_base,
+            "github_repo": self.github_repo,
             "pollinations_enabled": self.pollinations_enabled,
             "request_timeout": self.request_timeout,
             "search_timeout": self.search_timeout,
@@ -125,6 +160,26 @@ def load_config() -> Config:
                 cfg.ollama_base = _clean_base(
                     data.get("ollama_base"), DEFAULT_OLLAMA_BASE
                 )
+                for key_field in (
+                    "groq_api_key",
+                    "gemini_api_key",
+                    "mistral_api_key",
+                    "cerebras_api_key",
+                    "github_token",
+                ):
+                    value = data.get(key_field)
+                    if isinstance(value, str) and value.strip():
+                        setattr(cfg, key_field, value.strip())
+                for base_field, default_base in (
+                    ("groq_base", DEFAULT_GROQ_BASE),
+                    ("gemini_base", DEFAULT_GEMINI_BASE),
+                    ("mistral_base", DEFAULT_MISTRAL_BASE),
+                    ("cerebras_base", DEFAULT_CEREBRAS_BASE),
+                    ("github_models_base", DEFAULT_GITHUB_MODELS_BASE),
+                ):
+                    setattr(cfg, base_field, _clean_base(data.get(base_field), default_base))
+                if isinstance(data.get("github_repo"), str):
+                    cfg.github_repo = data["github_repo"].strip()
                 if isinstance(data.get("pollinations_enabled"), bool):
                     cfg.pollinations_enabled = data["pollinations_enabled"]
                 for field in ("request_timeout", "search_timeout"):
@@ -154,6 +209,25 @@ def load_config() -> Config:
     cfg.ollama_base = _clean_base(
         os.environ.get("NANOCODE_OLLAMA_BASE"), cfg.ollama_base
     )
+    for env_name, field_name in (
+        ("GROQ_API_KEY", "groq_api_key"),
+        ("GEMINI_API_KEY", "gemini_api_key"),
+        ("MISTRAL_API_KEY", "mistral_api_key"),
+        ("CEREBRAS_API_KEY", "cerebras_api_key"),
+        ("GITHUB_TOKEN", "github_token"),
+        ("GH_TOKEN", "github_token"),
+    ):
+        value = os.environ.get(env_name)
+        if value and value.strip():
+            setattr(cfg, field_name, value.strip())
+    for env_name, field_name in (
+        ("NANOCODE_GROQ_BASE", "groq_base"),
+        ("NANOCODE_GEMINI_BASE", "gemini_base"),
+        ("NANOCODE_MISTRAL_BASE", "mistral_base"),
+        ("NANOCODE_CEREBRAS_BASE", "cerebras_base"),
+        ("NANOCODE_GITHUB_MODELS_BASE", "github_models_base"),
+    ):
+        setattr(cfg, field_name, _clean_base(os.environ.get(env_name), getattr(cfg, field_name)))
     cfg.pollinations_enabled = _env_bool(
         "NANOCODE_POLLINATIONS_ENABLED", cfg.pollinations_enabled
     )

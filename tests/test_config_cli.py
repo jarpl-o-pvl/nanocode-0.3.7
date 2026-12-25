@@ -63,10 +63,10 @@ class CliTests(unittest.TestCase):
             code = main(["agents"])
         self.assertEqual(code, 0)
         text = out.getvalue()
-        self.assertIn("5 ИИ × 10 = 50 агентов", text)
-        self.assertIn("25 поисковиков", text)
-        self.assertIn("15 аналитиков", text)
-        self.assertIn("10 исполнителей", text)
+        self.assertIn("10 ИИ × 10 = 100 агентов", text)
+        self.assertIn("50 поисковиков", text)
+        self.assertIn("30 аналитиков", text)
+        self.assertIn("20 исполнителей", text)
 
     def test_version_exits_zero(self):
         out = io.StringIO()
@@ -74,7 +74,7 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 main(["--version"])
         self.assertEqual(ctx.exception.code, 0)
-        self.assertIn("0.3.7", out.getvalue())
+        self.assertIn("0.3.8", out.getvalue())
 
     def test_help_exits_zero(self):
         out = io.StringIO()

@@ -43,13 +43,53 @@ class Workspace:
         path = self.resolve(relative)
         if not path.is_file():
             raise WorkspaceError(f"Файл не найден: {relative}")
-        return path.read_text(encoding="utf-8")
+        try:
+            if path.stat().st_size > 2_000_000:
+                raise WorkspaceError(f"Файл слишком большой (больше 2 МБ): {relative}")
+            return path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise WorkspaceError(f"Файл двоичный, его нельзя прочитать как текст: {relative}") from None
+        except OSError as exc:
+            raise WorkspaceError(f"Не удалось прочитать {relative}: {exc}") from None
 
     def write_text(self, relative: str, content: str) -> Path:
         path = self.resolve(relative)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
+        if path.is_dir():
+            raise WorkspaceError(f"Это папка, а не файл: {relative}")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            raise WorkspaceError(f"Не удалось записать {relative}: {exc}") from None
         return path
+
+    def mkdir(self, relative: str) -> Path:
+        path = self.resolve(relative)
+        if path.is_file():
+            raise WorkspaceError(f"Файл уже существует: {relative}")
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WorkspaceError(f"Не удалось создать папку {relative}: {exc}") from None
+        return path
+
+    def list_tree(self, max_depth: int = 4, max_entries: int = 300) -> list[str]:
+        """Return all workspace files relative to the root, sorted."""
+        skip = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+        result: list[str] = []
+        for path in sorted(self.root.rglob("*")):
+            try:
+                rel = path.relative_to(self.root)
+            except ValueError:
+                continue
+            if any(part in skip for part in rel.parts):
+                continue
+            if len(rel.parts) > max_depth or path.is_dir():
+                continue
+            result.append(str(rel))
+            if len(result) >= max_entries:
+                break
+        return result
 
     def create_presentation(self, relative: str, title: str, slides: list[dict]) -> Path:
         content = build_presentation_html(title, slides)
@@ -104,7 +144,7 @@ class Workspace:
                 if path.stat().st_size > 2_000_000:
                     continue
                 rel = path.relative_to(self.root)
-                if ".git" in rel.parts or "__pycache__" in rel.parts:
+                if any(part in (".git", "__pycache__", "node_modules", ".venv") for part in rel.parts):
                     continue
                 for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                     if needle.lower() in line.lower():

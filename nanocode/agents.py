@@ -1,10 +1,11 @@
-"""The five AI supervisors and fifty subagents of NanoCode mode."""
+"""The ten AI supervisors and one hundred subagents of NanoCode mode."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import AI_COUNT, AGENTS_PER_AI
 
 AI_TITLES: tuple[str, ...] = (
     "Планировщик",
@@ -12,6 +13,11 @@ AI_TITLES: tuple[str, ...] = (
     "Аудитор",
     "Установщик",
     "Проверяющий",
+    "Кодер",
+    "Тестировщик",
+    "Ревьюер",
+    "Git-мастер",
+    "Документатор",
 )
 
 AI_DUTIES: tuple[str, ...] = (
@@ -20,6 +26,11 @@ AI_DUTIES: tuple[str, ...] = (
     "проверяет безопасность, источник, AUR и устаревшие пакеты",
     "выбирает надёжный способ установки и проверяет команду",
     "ищет слабое место рекомендации и предлагает запасной вариант",
+    "создаёт и изменяет файлы проекта по обычным словам",
+    "проверяет результат запуском тестов и команд",
+    "находит ошибки в коде и предлагает исправления",
+    "готовит коммиты и отправляет файлы в GitHub",
+    "пишет краткие инструкции и README для проекта",
 )
 
 SCOUT_LANES: tuple[tuple[str, str], ...] = (
@@ -64,13 +75,13 @@ class Agent:
 
 
 def build_agents() -> list[Agent]:
-    """Create 5 supervisors x 10 agents = 50 agents.
+    """Create 10 supervisors x 10 agents = 100 agents.
 
     Per supervisor: 5 scouts, 3 thinkers, 2 runners.
-    Total: 25 scouts, 15 thinkers, 10 runners.
+    Total: 50 scouts, 30 thinkers, 20 runners.
     """
     agents: list[Agent] = []
-    for sup in range(5):
+    for sup in range(AI_COUNT):
         ai_no = sup + 1
         for lane, (source, source_label) in enumerate(SCOUT_LANES):
             agents.append(
@@ -108,7 +119,7 @@ def build_agents() -> list[Agent]:
 
 
 def assign_scout_queries(agents: list[Agent], intent: Any) -> list[Agent]:
-    """Give each of the 25 scouts a real query variant and trusted source."""
+    """Give each scout a real query variant and trusted source."""
     variants: list[str] = []
     for value in (
         *getattr(intent, "queries", ()),
@@ -157,6 +168,8 @@ def skip_pending(agents: list[Agent], reason: str) -> None:
 
 
 __all__ = [
+    "AI_COUNT",
+    "AGENTS_PER_AI",
     "AI_DUTIES",
     "AI_TITLES",
     "Agent",

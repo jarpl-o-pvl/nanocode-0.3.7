@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nanocode"
-version = "0.3.7"
-description = "Terminal AI installer with 5 free AI supervisors, 50 agents and 17 install methods (pacman/AUR/curl)"
+version = "0.3.8"
+description = "Terminal AI installer and file builder with 10 AI roles, 100 agents, GitHub access and package download (Arch, Termux, Linux)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

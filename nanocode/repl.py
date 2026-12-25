@@ -68,7 +68,7 @@ def create_pool(con: Console, cfg: Config, *, quiet: bool = False) -> AIPool | N
 def print_pool_status(con: Console, pool: AIPool) -> None:
     con.info(
         f"ИИ готов: {pool.unique_model_count} уникальных бесплатных моделей "
-        "на 5 ИИ-ролей."
+        f"на {len(pool.workers)} ИИ-ролей."
     )
     for note in pool.discovery_notes:
         con.dim(f"  {note}")
@@ -81,18 +81,20 @@ def print_pool(con: Console, pool: AIPool) -> None:
             f"  AI-{worker.slot + 1} {worker.title:<13} "
             f"{worker.route.provider}:{worker.route.model}"
         )
-    con.info(f"Уникальных бесплатных моделей: {pool.unique_model_count} из 5.")
-    if pool.unique_model_count < 5:
+    total = len(pool.workers)
+    con.info(f"Уникальных бесплатных моделей: {pool.unique_model_count} из {total}.")
+    if pool.unique_model_count < total:
         con.dim(
-            "  Чтобы все 5 ИИ были разными, выполните «nanocode setup» "
-            "(бесплатный ключ OpenRouter) или запустите Ollama с локальными моделями."
+            f"  Чтобы все {total} ИИ были разными, выполните «nanocode setup» "
+            "(бесплатный ключ OpenRouter), «nanocode key groq|gemini|mistral|cerebras|github» "
+            "или запустите Ollama с локальными моделями."
         )
 
 
 def print_agents_overview(con: Console) -> None:
-    con.header("NanoCode · 5 ИИ и 50 агентов")
     agents = build_agents()
-    for sup in range(5):
+    con.header(f"NanoCode · {len(AI_TITLES)} ИИ и {len(agents)} агентов")
+    for sup in range(len(AI_TITLES)):
         group = [agent for agent in agents if agent.supervisor == sup]
         scouts = sum(1 for a in group if a.kind == "scout")
         thinkers = sum(1 for a in group if a.kind == "thinker")
@@ -102,11 +104,20 @@ def print_agents_overview(con: Console) -> None:
             f"    поисковиков: {scouts}, аналитиков: {thinkers}, исполнителей: {runners} · "
             f"id: ai{sup + 1}-*"
         )
+    counts = {"scout": 0, "thinker": 0, "runner": 0}
+    for agent in agents:
+        counts[agent.kind] = counts.get(agent.kind, 0) + 1
     con.line()
-    con.line("Итого: 5 ИИ × 10 = 50 агентов.", "green")
-    con.info("25 поисковиков — ищут пакеты и команды в официальных репозиториях Arch и AUR.")
-    con.info("15 аналитиков — 5 ИИ-аналитиков, 5 оценщиков и 5 аудиторов безопасности.")
-    con.info("10 исполнителей — 5 проверяющих окружение и 5 запускающих выбранный вариант.")
+    con.line(f"Итого: {len(AI_TITLES)} ИИ × 10 = {len(agents)} агентов.", "green")
+    con.info(f"{counts['scout']} поисковиков — ищут пакеты и команды в официальных репозиториях Arch и AUR.")
+    con.info(
+        f"{counts['thinker']} аналитиков — {len(AI_TITLES)} ИИ-аналитиков, "
+        f"{len(AI_TITLES)} оценщиков и {len(AI_TITLES)} аудиторов безопасности."
+    )
+    con.info(
+        f"{counts['runner']} исполнителей — {len(AI_TITLES)} проверяющих окружение "
+        f"и {len(AI_TITLES)} запускающих выбранный вариант."
+    )
     con.dim("Только один подтверждённый вариант запускается; ИИ не генерирует shell-команды.")
 
 
@@ -403,7 +414,7 @@ class NanoCodeREPL:
         con.dim("  Терминальный ИИ: вопросы и установка программ в Arch Linux.")
         con.dim("  Пишите запрос одной строкой: «Скачай мне Майнкрафт» или вопрос.")
         con.dim(
-            "  /help — команды · /models — ИИ · /agents — 50 агентов · "
+            "  /help — команды · /models — ИИ · /agents — 100 агентов · "
             "/clear — новый диалог · /exit — выход"
         )
         con.dim("  Мини-лог: время │ действие — всё, что делает NanoCode.")
@@ -413,8 +424,8 @@ class NanoCodeREPL:
         con.line("Команды", "bold")
         con.line("  просто текст       вопрос к ИИ или установка: «Скачай мне Майнкрафт»")
         con.line("  /install <текст>   принудительно запустить установку")
-        con.line("  /models            показать 5 ИИ-ролей и бесплатные модели")
-        con.line("  /agents            показать 5 ИИ и 50 агентов")
+        con.line("  /models            показать 10 ИИ-ролей и бесплатные модели")
+        con.line("  /agents            показать 10 ИИ и 100 агентов")
         con.line("  /clear             очистить контекст диалога")
         con.line("  /exit              выход (также Ctrl+D или Ctrl+C)")
         con.dim(

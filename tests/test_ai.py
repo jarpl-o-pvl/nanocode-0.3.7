@@ -4,12 +4,18 @@ from nanocode.ai import (
     AIError,
     AIPool,
     AIWorker,
+    CerebrasProvider,
+    GeminiProvider,
+    GitHubModelsProvider,
+    GroqProvider,
+    MistralProvider,
     ModelRoute,
     OllamaProvider,
     OpenRouterProvider,
     PollinationsProvider,
     discover_pool,
     filter_free_openrouter_models,
+    route_from_spec,
 )
 from nanocode.agents import AI_DUTIES, AI_TITLES
 from nanocode.config import Config
@@ -87,27 +93,70 @@ class FreeModelFilterTests(unittest.TestCase):
 
 
 class PoolDiscoveryTests(unittest.TestCase):
-    def test_five_openrouter_free_models(self):
+    def test_ten_slots_mixed_across_providers(self):
         or_provider = FakeOpenRouter([f"free/m{i}:free" for i in range(7)])
         ollama = FakeOllama(["local-a", "local-b"])
         poll = FakePollinations()
         cfg = Config(openrouter_api_key="test-key")
         pool = discover_pool(cfg, {"openrouter": or_provider, "ollama": ollama, "pollinations": poll})
-        self.assertEqual(pool.unique_model_count, 5)
-        self.assertEqual([w.route.model for w in pool.workers], [f"free/m{i}:free" for i in range(5)])
-        self.assertEqual(pool.council_slots, [0, 1, 2, 3, 4])
-        self.assertTrue(all(w.route.provider == "openrouter" for w in pool.workers))
-        # Pollinations stays as a fallback route, but not as a primary slot.
+        self.assertEqual(len(pool.workers), 10)
+        self.assertEqual(pool.unique_model_count, 10)
+        self.assertEqual(pool.council_slots, list(range(10)))
+        routes = [w.route.id for w in pool.workers]
+        # Round-robin: OpenRouter and Ollama models alternate, Pollinations fills the last slot.
+        self.assertEqual(routes[0], "openrouter:free/m0:free")
+        self.assertEqual(routes[1], "ollama:local-a")
+        self.assertEqual(routes[2], "openrouter:free/m1:free")
+        self.assertEqual(routes[3], "ollama:local-b")
+        self.assertEqual(routes[-1], "pollinations:openai-fast")
         fallback_ids = [route.id for route, _ in pool.fallback]
         self.assertIn("pollinations:openai-fast", fallback_ids)
         self.assertIn("openrouter:free/m5:free", fallback_ids)
+
+    def test_five_extra_providers_get_their_own_slots(self):
+        class FakeExtra(GroqProvider):
+            pass
+
+        def extra(cls, models):
+            class Provider(cls):
+                def list_models(self, timeout=None):
+                    return list(models)
+
+            return Provider("https://extra.test/v1", "key")
+
+        providers = {
+            "openrouter": FakeOpenRouter([f"free/m{i}:free" for i in range(4)]),
+            "groq": extra(GroqProvider, ["groq-a"]),
+            "gemini": extra(GeminiProvider, ["gemini-a"]),
+            "mistral": extra(MistralProvider, ["mistral-a"]),
+            "cerebras": extra(CerebrasProvider, ["cerebras-a"]),
+            "github_models": extra(GitHubModelsProvider, ["gh-a"]),
+            "ollama": FakeOllama([]),
+            "pollinations": FakePollinations(),
+        }
+        cfg = Config(
+            openrouter_api_key="k",
+            groq_api_key="k",
+            gemini_api_key="k",
+            mistral_api_key="k",
+            cerebras_api_key="k",
+            github_token="k",
+        )
+        pool = discover_pool(cfg, providers)
+        self.assertEqual(len(pool.workers), 10)
+        providers_used = [w.route.provider for w in pool.workers[:6]]
+        self.assertEqual(
+            providers_used,
+            ["openrouter", "groq", "gemini", "mistral", "cerebras", "github_models"],
+        )
+        self.assertIsInstance(FakeExtra("https://x", "k"), GroqProvider)
 
     def test_keyless_pollinations_single_route(self):
         cfg = Config(openrouter_api_key=None)
         ollama = FakeOllama([])
         poll = FakePollinations()
         pool = discover_pool(cfg, {"openrouter": FakeOpenRouter(), "ollama": ollama, "pollinations": poll})
-        self.assertEqual(len(pool.workers), 5)
+        self.assertEqual(len(pool.workers), 10)
         self.assertEqual(pool.unique_model_count, 1)
         self.assertEqual(pool.council_slots, [0])
         self.assertTrue(all(w.route.id == "pollinations:openai-fast" for w in pool.workers))
@@ -125,16 +174,31 @@ class PoolDiscoveryTests(unittest.TestCase):
             [w.route.id for w in pool.workers],
             [
                 "openrouter:free/a:free",
-                "openrouter:free/b:free",
                 "ollama:local-a",
+                "openrouter:free/b:free",
                 "pollinations:openai-fast",
                 "openrouter:free/a:free",
+                "ollama:local-a",
+                "openrouter:free/b:free",
+                "pollinations:openai-fast",
+                "openrouter:free/a:free",
+                "ollama:local-a",
             ],
         )
         self.assertEqual(pool.unique_model_count, 4)
         self.assertEqual(pool.council_slots, [0, 1, 2, 3])
         owners = pool.route_owner()
         self.assertEqual(owners["openrouter:free/a:free"], 0)
+
+    def test_route_from_spec_supports_new_providers(self):
+        cfg = Config(groq_base="https://groq.test/v1")
+        route = route_from_spec(cfg, "groq:llama-3.3-70b-versatile")
+        self.assertEqual(route.provider, "groq")
+        self.assertEqual(route.model, "llama-3.3-70b-versatile")
+        self.assertEqual(route.base_url, "https://groq.test/v1")
+        plain = route_from_spec(cfg, "free/model:free")
+        self.assertEqual(plain.provider, "openrouter")
+        self.assertEqual(plain.model, "free/model:free")
 
     def test_openrouter_failure_falls_back_to_pollinations(self):
         pool = discover_pool(
@@ -161,7 +225,7 @@ class AIPoolAskTests(unittest.TestCase):
         main_route = ModelRoute("openrouter", "free/x:free", "https://fake.invalid")
         fallback_route = ModelRoute("pollinations", "openai-fast", "https://fake.invalid")
         workers = [
-            AIWorker(i, AI_TITLES[i], AI_DUTIES[i], main_route, bad) for i in range(5)
+            AIWorker(i, AI_TITLES[i], AI_DUTIES[i], main_route, bad) for i in range(len(AI_TITLES))
         ]
         pool = AIPool(workers, fallback=[(fallback_route, good)])
         text, route = pool.ask([{"role": "user", "content": "привет"}], max_tokens=10)
@@ -173,7 +237,7 @@ class AIPoolAskTests(unittest.TestCase):
     def test_ask_reports_all_errors(self):
         bad = FakeProvider(name="openrouter", fail=AIError("OpenRouter: HTTP 429"))
         route = ModelRoute("openrouter", "free/x:free", "https://fake.invalid")
-        workers = [AIWorker(i, AI_TITLES[i], AI_DUTIES[i], route, bad) for i in range(5)]
+        workers = [AIWorker(i, AI_TITLES[i], AI_DUTIES[i], route, bad) for i in range(len(AI_TITLES))]
         pool = AIPool(workers)
         with self.assertRaises(AIError) as ctx:
             pool.ask([{"role": "user", "content": "привет"}], max_tokens=10)
