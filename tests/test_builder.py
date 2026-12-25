@@ -8,6 +8,7 @@ from pathlib import Path
 
 from nanocode.builder import (
     apply_blocks,
+    build_system_prompt,
     looks_like_create,
     parse_blocks,
     run_build,
@@ -153,6 +154,16 @@ class RunBuildTests(unittest.TestCase):
             result = run_build(pool, ws, "расскажи что-нибудь")
             self.assertEqual(result["files"], [])
             self.assertEqual(result["text"], "Просто ответ.")
+
+    def test_system_prompt_caps_file_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(tmp)
+            for i in range(150):
+                ws.write_text(f"src/module_{i // 30}/very_long_file_name_{i:03d}.py", "x")
+            prompt = build_system_prompt(ws, "ДОПОЛНИТЕЛЬНЫЕ ПРАВИЛА")
+            self.assertIn("и ещё", prompt)
+            self.assertIn("ДОПОЛНИТЕЛЬНЫЕ ПРАВИЛА", prompt)
+            self.assertLess(len(prompt), 7000)
 
 
 if __name__ == "__main__":

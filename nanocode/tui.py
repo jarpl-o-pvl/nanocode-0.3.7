@@ -38,6 +38,7 @@ from .github import GitHubClient, GitHubError, collect_workspace_files
 from .installer import Installer
 from .websearch import SearchError, search_web_checked
 from .ui import system_status
+from .utils import short
 
 GREETINGS = (
     "Привет! Что создадим сегодня?",
@@ -654,6 +655,14 @@ class NanoTUI:
         if self.current_op == idx:
             self.current_op = None
 
+    def _op_fail(self, idx: int | None) -> None:
+        """Close an operation that is still marked as running."""
+        if idx is None or not (0 <= idx < len(self.ops)):
+            return
+        op = self.ops[idx]
+        if op["status"] in ("●",) + SPINNER:
+            self._op_done(idx, "✕", f"{op['text']} — ошибка")
+
     def _busy_ops(self) -> int:
         return sum(1 for o in self.ops if o["status"] in ("●",) + SPINNER)
 
@@ -741,6 +750,10 @@ class NanoTUI:
         self.busy = True
         self.busy_start = time.perf_counter()
         self.cancel = threading.Event()
+        # A new request starts a fresh execution log, so old failed steps
+        # cannot stay in the "running" state forever.
+        self.ops = []
+        self.current_op = None
         op_analysis = self._op("Анализ запроса")
         assistant = self._add_message("assistant", "", save=False)
         threading.Thread(target=self._answer_worker, args=(question, web, op_analysis, assistant), daemon=True).start()
@@ -749,6 +762,7 @@ class NanoTUI:
         q = self.q
         cancel = self.cancel
         assert cancel is not None
+        op_gen: int | None = None
         try:
             self._op_done(op_analysis, "✓", "Анализ запроса")
             messages = [
@@ -787,7 +801,8 @@ class NanoTUI:
                 q.put(("done", assistant, "", True))
                 return
             op_gen = self._op("Генерация ответа")
-            q.put(("op_live", op_gen, "Генерация ответа"))
+            gen_idx = op_gen
+            q.put(("op_live", gen_idx, "Генерация ответа"))
             # resolve pool for auto mode
             if not self.cfg.selected_model:
                 deadline = time.time() + 6.0
@@ -857,7 +872,11 @@ class NanoTUI:
                 self._op_done(op_gen, "✕", "Генерация остановлена")
             q.put(("done", assistant, full_text, stopped))
         except AIError as exc:
+            self._op_fail(op_gen)
             q.put(("error", assistant, str(exc)))
+        except Exception as exc:  # never leave the chat busy after a crash
+            self._op_fail(op_gen)
+            q.put(("error", assistant, f"Непредвиденная ошибка: {short(exc, 160)}"))
 
     def _resolve_route(self):
         spec = self.cfg.selected_model
@@ -1556,7 +1575,7 @@ class NanoTUI:
             del OpenAICompatProvider
         except Exception:
             pass
-        items.append(("pollinations:openai", "Pollinations · openai (без ключа)"))
+        items.append(("pollinations:openai-fast", "Pollinations · openai-fast (без ключа)"))
         self.q.put(("models", items, notes))
 
     def _open_chats(self) -> None:

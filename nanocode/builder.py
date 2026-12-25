@@ -202,9 +202,22 @@ def apply_blocks(workspace: Workspace, text: str) -> dict[str, Any]:
     return result
 
 
+TREE_CHAR_LIMIT = 2500
+
+
 def build_system_prompt(workspace: Workspace, extra: str = "") -> str:
-    files = workspace.list_tree(max_entries=120)
-    tree = "\n".join(f"- {name}" for name in files) if files else "(папка пока пустая)"
+    names = workspace.list_tree(max_entries=120)
+    lines: list[str] = []
+    used = 0
+    for name in names:
+        line = f"- {name}"
+        if lines and used + len(line) + 1 > TREE_CHAR_LIMIT:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if len(lines) < len(names):
+        lines.append(f"- … и ещё {len(names) - len(lines)} файлов (список: /tree)")
+    tree = "\n".join(lines) if lines else "(папка пока пустая)"
     prompt = BUILD_SYSTEM_PROMPT.format(root=workspace.root, tree=tree)
     if extra:
         prompt += "\n" + extra

@@ -1,5 +1,6 @@
 import unittest
 
+import nanocode.ai as ai_module
 from nanocode.ai import (
     AIError,
     AIPool,
@@ -12,9 +13,12 @@ from nanocode.ai import (
     ModelRoute,
     OllamaProvider,
     OpenRouterProvider,
+    POLLINATIONS_MAX_TOKENS,
+    POLLINATIONS_PROMPT_CHARS,
     PollinationsProvider,
     discover_pool,
     filter_free_openrouter_models,
+    fit_messages,
     route_from_spec,
 )
 from nanocode.agents import AI_DUTIES, AI_TITLES
@@ -254,6 +258,64 @@ class AIPoolAskTests(unittest.TestCase):
         pool, _ = make_pool(models=["same-model"])
         self.assertEqual(pool.unique_model_count, 1)
         self.assertEqual(pool.council_slots, [0])
+
+
+class PollinationsLimitTests(unittest.TestCase):
+    def test_fit_messages_drops_old_history_and_keeps_last(self):
+        messages = [{"role": "system", "content": "правила " * 100}]
+        for i in range(40):
+            role = "user" if i % 2 == 0 else "assistant"
+            messages.append({"role": role, "content": f"{i} " + "x" * 500})
+        messages.append({"role": "user", "content": "создай игру змейка"})
+        fitted = fit_messages(messages, 6000)
+        self.assertLessEqual(sum(len(m["content"]) for m in fitted), 6000)
+        self.assertEqual(fitted[0]["role"], "system")
+        self.assertTrue(fitted[0]["content"].startswith("правила"))
+        self.assertEqual(fitted[-1]["content"], "создай игру змейка")
+        self.assertLess(len(fitted), len(messages))
+
+    def test_fit_messages_shortens_huge_last_message(self):
+        messages = [
+            {"role": "system", "content": "s" * 1000},
+            {"role": "user", "content": "y" * 30000},
+        ]
+        fitted = fit_messages(messages, 4000)
+        self.assertLessEqual(sum(len(m["content"]) for m in fitted), 4000)
+        self.assertTrue(fitted[-1]["content"].startswith("y"))
+        self.assertIn("скрыта", fitted[-1]["content"])
+
+    def test_fit_messages_keeps_small_dialog_unchanged(self):
+        messages = [{"role": "system", "content": "a"}, {"role": "user", "content": "b"}]
+        self.assertEqual(fit_messages(messages, 1000), messages)
+
+    def test_pollinations_request_fits_free_limit(self):
+        captured = {}
+        original = ai_module._json_request
+
+        def fake_json_request(url, *, label, headers=None, payload=None, timeout=30.0, max_bytes=4_000_000):
+            captured["url"] = url
+            captured["payload"] = payload
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        big_tree = "\n".join(f"- file_{i}.py" for i in range(1000))
+        messages = [
+            {"role": "system", "content": "правила\n" + big_tree},
+            {"role": "user", "content": "создай игру змейка"},
+        ]
+        ai_module._json_request = fake_json_request
+        try:
+            provider = PollinationsProvider("https://pollinations.test")
+            text = provider.chat("openai-fast", messages, max_tokens=4000)
+        finally:
+            ai_module._json_request = original
+        payload = captured["payload"]
+        self.assertEqual(text, "ok")
+        self.assertEqual(payload["model"], "openai-fast")
+        self.assertLessEqual(
+            sum(len(m["content"]) for m in payload["messages"]), POLLINATIONS_PROMPT_CHARS
+        )
+        self.assertLessEqual(payload["max_tokens"], POLLINATIONS_MAX_TOKENS)
+        self.assertEqual(payload["messages"][-1]["content"], "создай игру змейка")
 
 
 if __name__ == "__main__":

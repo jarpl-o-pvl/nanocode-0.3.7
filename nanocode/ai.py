@@ -43,6 +43,13 @@ PREFERRED_FREE_MODELS = (
     "nvidia/nemotron-3.5-super-vl:free",
 )
 
+# Pollinations Classic free (anonymous) API: prompts up to 16,000 characters
+# including all messages, and replies up to 1,500 tokens. A longer prompt
+# gets HTTP 413, so requests are fitted into this budget before sending.
+POLLINATIONS_PROMPT_CHARS = 16_000
+POLLINATIONS_MAX_TOKENS = 1_500
+POLLINATIONS_SAFE_CHARS = POLLINATIONS_PROMPT_CHARS - 500
+
 
 class AIError(Exception):
     """An AI provider failed or returned unusable data."""
@@ -184,6 +191,63 @@ def _extract_content(data: Any, label: str) -> str:
     if not isinstance(content, str) or not content.strip():
         raise AIError(f"{label}: модель вернула пустой ответ")
     return content.strip()
+
+
+def _shorten_middle(content: str, budget: int) -> str:
+    """Fit text into budget characters, keeping its start and its end."""
+    if len(content) <= budget:
+        return content
+    marker = "\n… (середина скрыта из-за лимита длины) …\n"
+    if budget <= len(marker) + 20:
+        return content[:max(0, budget)]
+    keep = budget - len(marker)
+    head = int(keep * 0.6)
+    tail = keep - head
+    return content[:head] + marker + content[-tail:]
+
+
+def fit_messages(messages: list[dict[str, str]], limit_chars: int) -> list[dict[str, str]]:
+    """Return a copy of messages with total content length <= limit_chars.
+
+    System prompts come first and get at most 45% of the budget. Then the
+    oldest dialogue messages are dropped. If one kept message is still too
+    long, its middle is hidden. The last message is always kept.
+    """
+    items = [
+        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+        for m in messages
+    ]
+    if limit_chars <= 0 or not items:
+        return items
+    if sum(len(m["content"]) for m in items) <= limit_chars:
+        return items
+    systems = [m for m in items if m["role"] == "system"]
+    others = [m for m in items if m["role"] != "system"]
+    if systems:
+        sys_budget = max(200, int(limit_chars * 0.45))
+        if sum(len(m["content"]) for m in systems) > sys_budget:
+            per = max(120, sys_budget // len(systems))
+            for m in systems:
+                if len(m["content"]) > per:
+                    m["content"] = _shorten_middle(m["content"], per)
+    budget = max(120, limit_chars - sum(len(m["content"]) for m in systems))
+    used = sum(len(m["content"]) for m in others)
+    start = 0
+    while len(others) - start > 1 and used > budget:
+        used -= len(others[start]["content"])
+        start += 1
+    kept = others[start:]
+    if kept:
+        total = sum(len(m["content"]) for m in kept)
+        if total > budget:
+            per = max(80, budget // len(kept))
+            for m in kept:
+                if len(m["content"]) > per:
+                    m["content"] = _shorten_middle(m["content"], per)
+            total = sum(len(m["content"]) for m in kept)
+            if total > budget:
+                kept[-1]["content"] = _shorten_middle(kept[-1]["content"], max(40, budget))
+    return systems + kept
 
 
 def _as_float(value: Any) -> float | None:
@@ -349,9 +413,9 @@ class PollinationsProvider(ChatProvider):
     ) -> str:
         payload = {
             "model": model,
-            "messages": messages,
+            "messages": fit_messages(messages, POLLINATIONS_SAFE_CHARS),
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": min(max_tokens, POLLINATIONS_MAX_TOKENS),
         }
         data = _json_request(
             f"{self.base_url}/openai",
@@ -629,6 +693,9 @@ class AIPool:
     ) -> str:
         """Ask the exact model assigned to one supervisor slot (no fallback)."""
         worker = self.workers[slot]
+        if worker.route.provider == "pollinations":
+            messages = fit_messages(messages, POLLINATIONS_SAFE_CHARS)
+            max_tokens = min(max_tokens, POLLINATIONS_MAX_TOKENS)
         return worker.provider.chat(
             worker.route.model,
             messages,
@@ -660,12 +727,30 @@ class AIPool:
                 continue
             seen.add(key)
             try:
-                text = provider.chat(
-                    route.model,
-                    messages,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                )
+                out_messages = messages
+                out_tokens = max_tokens
+                if route.provider == "pollinations":
+                    out_messages = fit_messages(messages, POLLINATIONS_SAFE_CHARS)
+                    out_tokens = min(max_tokens, POLLINATIONS_MAX_TOKENS)
+                try:
+                    text = provider.chat(
+                        route.model,
+                        out_messages,
+                        max_tokens=out_tokens,
+                        temperature=temperature,
+                    )
+                except AIError as exc:
+                    compact = fit_messages(messages, 6000) if exc.status == 413 else None
+                    before = sum(len(m["content"]) for m in out_messages)
+                    after = sum(len(m["content"]) for m in compact) if compact else before
+                    if compact is None or after >= before:
+                        raise
+                    text = provider.chat(
+                        route.model,
+                        compact,
+                        max_tokens=min(out_tokens, 600),
+                        temperature=temperature,
+                    )
                 return text, route
             except AIError as exc:
                 errors.append(str(exc))
@@ -695,6 +780,9 @@ def stream_chat(
     provider = route.provider
     model = route.model
     url, headers = _stream_target(config, provider)
+    if provider == "pollinations":
+        messages = fit_messages(messages, POLLINATIONS_SAFE_CHARS)
+        max_tokens = min(max_tokens, POLLINATIONS_MAX_TOKENS)
     payload = {
         "model": model,
         "messages": messages,
@@ -702,26 +790,43 @@ def stream_chat(
         "max_tokens": max_tokens,
         "stream": True,
     }
-    req = Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Accept": "text/event-stream, application/json",
-            "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
-            **headers,
-        },
-        method="POST",
-    )
+
+    def build_request() -> Request:
+        return Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Accept": "text/event-stream, application/json",
+                "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,
+                **headers,
+            },
+            method="POST",
+        )
+
     label = provider_label(provider)
     accum = ""
     stopped = False
     resp = None
     try:
         try:
-            resp = urlopen(req, timeout=max(10, config.request_timeout))
+            resp = urlopen(build_request(), timeout=max(10, config.request_timeout))
         except HTTPError as exc:
-            raise _http_error(exc, label) from None
+            err = _http_error(exc, label)
+            compact = fit_messages(payload["messages"], 6000) if err.status == 413 else None
+            before = sum(len(m["content"]) for m in payload["messages"])
+            after = sum(len(m["content"]) for m in compact) if compact else before
+            if compact is None or after >= before:
+                raise err from None
+            payload["messages"] = compact
+            payload["max_tokens"] = min(int(payload.get("max_tokens", 600)), 600)
+            try:
+                resp = urlopen(build_request(), timeout=max(10, config.request_timeout))
+            except HTTPError as exc2:
+                raise _http_error(exc2, label) from None
+            except (URLError, TimeoutError, socket.timeout, OSError) as exc2:
+                reason = getattr(exc2, "reason", exc2)
+                raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
         except (URLError, TimeoutError, socket.timeout, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
@@ -972,6 +1077,9 @@ __all__ = [
     "default_providers",
     "discover_pool",
     "filter_free_openrouter_models",
+    "fit_messages",
+    "POLLINATIONS_MAX_TOKENS",
+    "POLLINATIONS_PROMPT_CHARS",
     "provider_base",
     "provider_label",
     "route_from_spec",

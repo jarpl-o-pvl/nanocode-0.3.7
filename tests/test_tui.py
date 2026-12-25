@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import queue
 import stat
 import tempfile
 import threading
@@ -99,6 +100,119 @@ class StreamChatTests(unittest.TestCase):
         )
         self.assertFalse(stopped)
         self.assertTrue(text)
+
+
+class _SizeLimitHandler(http.server.BaseHTTPRequestHandler):
+    bodies: list[dict] = []
+
+    def log_message(self, *args):  # pragma: no cover - silence test output
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        _SizeLimitHandler.bodies.append(payload)
+        total = sum(len(m.get("content", "")) for m in payload.get("messages", []))
+        if total > 8000:
+            body = json.dumps({
+                "error": {"message": "Prompt too long for the free Classic API: 16,000 characters max"}
+            }).encode()
+            self.send_response(413)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = json.dumps({"choices": [{"message": {"content": "short answer"}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _Always413Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):  # pragma: no cover - silence test output
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        self.rfile.read(length)
+        body = json.dumps({
+            "error": {"message": "Prompt too long for the free Classic API: 16,000 characters max"}
+        }).encode()
+        self.send_response(413)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class LimitAndOpsTests(unittest.TestCase):
+    def test_stream_retries_with_compact_prompt_after_413(self):
+        _SizeLimitHandler.bodies = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SizeLimitHandler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            cfg = Config(ollama_base=f"http://127.0.0.1:{port}", request_timeout=5)
+            route = ModelRoute("ollama", "test-model", cfg.ollama_base)
+            messages = [{"role": "system", "content": "правила " * 100}]
+            for i in range(10):
+                messages.append({"role": "user", "content": f"сообщение {i} " + "x" * 1200})
+            deltas: list[str] = []
+            text, stopped = stream_chat(cfg, route, messages, deltas.append, threading.Event())
+            self.assertFalse(stopped)
+            self.assertEqual(text, "short answer")
+            self.assertEqual(len(_SizeLimitHandler.bodies), 2)
+            first = sum(len(m["content"]) for m in _SizeLimitHandler.bodies[0]["messages"])
+            second = sum(len(m["content"]) for m in _SizeLimitHandler.bodies[1]["messages"])
+            self.assertGreater(first, 8000)
+            self.assertLessEqual(second, 6000)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_error_closes_running_ops(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Always413Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                app = tui.NanoTUI.__new__(tui.NanoTUI)
+                app.workspace = Workspace(tmp)
+                app.cfg = Config(
+                    selected_model="pollinations:openai-fast",
+                    pollinations_base=f"http://127.0.0.1:{port}",
+                    request_timeout=3,
+                )
+                app.chats = [{"id": "1", "title": "T", "messages": [], "updated": 0.0}]
+                app.current_id = "1"
+                app.mode = "Чат"
+                app.q = queue.Queue()
+                app.cancel = threading.Event()
+                app.ops = []
+                app.current_op = None
+                app.pool = None
+                app.log_collapsed = True
+                op = app._op("Анализ запроса")
+                assistant = {"role": "assistant", "content": ""}
+                app._answer_worker("создай игру змейка", False, op, assistant)
+                events = []
+                while not app.q.empty():
+                    events.append(app.q.get_nowait())
+                kinds = [e[0] for e in events]
+                self.assertIn("error", kinds)
+                error = [e for e in events if e[0] == "error"][0][2]
+                self.assertIn("413", error)
+                self.assertEqual(app._busy_ops(), 0)
+                self.assertEqual(app.ops[-1]["status"], "✕")
+                app._frame = 0
+                self.assertIn("есть ошибки", app._log_header())
+                self.assertNotIn("выполняется", app._log_header())
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class HelperTests(unittest.TestCase):
