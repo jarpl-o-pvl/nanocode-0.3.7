@@ -46,7 +46,7 @@ class Workspace:
         try:
             if path.stat().st_size > 2_000_000:
                 raise WorkspaceError(f"Файл слишком большой (больше 2 МБ): {relative}")
-            return path.read_text(encoding="utf-8")
+            return path.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             raise WorkspaceError(f"Файл двоичный, его нельзя прочитать как текст: {relative}") from None
         except OSError as exc:
@@ -127,7 +127,7 @@ class Workspace:
         if not src.exists():
             raise WorkspaceError(f"Файл не найден: {relative}")
         if dst.exists():
-            raise WorkspaceError(f"Файл уже существует: {new_relative}")
+            raise WorkspaceError(f"Файл уже существует: {relative}")
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         return dst
@@ -146,7 +146,7 @@ class Workspace:
                 rel = path.relative_to(self.root)
                 if any(part in (".git", "__pycache__", "node_modules", ".venv") for part in rel.parts):
                     continue
-                for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                for lineno, line in enumerate(path.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
                     if needle.lower() in line.lower():
                         hits.append(f"{rel}:{lineno}: {line.strip()[:160]}")
                         if len(hits) >= max_results:
