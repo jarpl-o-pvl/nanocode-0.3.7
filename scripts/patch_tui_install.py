@@ -119,11 +119,11 @@ modal_choice_key = '''        if mtype == "pkg_choice":
                 elif ch == curses.KEY_MOUSE:
                     self._mouse_modal_simple()
                 return
-            if ch in ("\r", "\n"):
+            if ch in ("\\r", "\\n"):
                 self.modal = None
                 if session is not None and options:
                     session.answer(min(modal.get("index", 0), n - 1))
-            elif ch in ("\x1b", "q", "Q"):
+            elif ch in ("\\x1b", "q", "Q"):
                 self.modal = None
                 if session is not None:
                     session.answer(None)
@@ -138,11 +138,11 @@ modal_choice_key = '''        if mtype == "pkg_choice":
                 elif ch == curses.KEY_MOUSE:
                     self._mouse_modal_simple()
                 return
-            if isinstance(ch, str) and (ch in ("\r", "\n") or ch.lower() in ("y", "д")):
+            if isinstance(ch, str) and (ch in ("\\r", "\\n") or ch.lower() in ("y", "д")):
                 self.modal = None
                 if session is not None:
                     session.answer(True)
-            elif isinstance(ch, str) and ch in ("\x1b", "q", "Q", "n", "н"):
+            elif isinstance(ch, str) and ch in ("\\x1b", "q", "Q", "n", "н"):
                 self.modal = None
                 if session is not None:
                     session.answer(False)
@@ -151,23 +151,23 @@ modal_choice_key = '''        if mtype == "pkg_choice":
             if isinstance(ch, str) and ch.lower() in ("y", "д"):'''
 
 prompt_key_old = '''        if mtype == "prompt":
-            if ch == "\x1b":
+            if ch == "\\x1b":
                 self.modal = None
                 return
-            if isinstance(ch, str) and ch in ("\r", "\n"):
+            if isinstance(ch, str) and ch in ("\\r", "\\n"):
                 value = modal["value"].strip()
                 action = modal["action"]
                 self.modal = None
                 if action == "rename_chat" and value:'''
 
 prompt_key_new = '''        if mtype == "prompt":
-            if ch == "\x1b":
+            if ch == "\\x1b":
                 session = modal.get("session")
                 self.modal = None
                 if session is not None:
                     session.answer(None)
                 return
-            if isinstance(ch, str) and ch in ("\r", "\n"):
+            if isinstance(ch, str) and ch in ("\\r", "\\n"):
                 raw_value = modal["value"]
                 value = raw_value.strip()
                 action = modal["action"]
