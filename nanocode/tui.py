@@ -772,6 +772,8 @@ class NanoTUI:
                 }
             ]
             for m in self.chat["messages"][:-1]:
+                if m.get("error"):
+                    continue
                 if m.get("role") in ("user", "assistant") and m.get("content"):
                     messages.append({"role": m["role"], "content": m["content"]})
             # web search step
@@ -832,6 +834,7 @@ class NanoTUI:
                 text, stopped = stream_chat(
                     self.cfg, route, messages, on_delta, cancel,
                     on_response=on_resp, max_tokens=2400, temperature=0.4,
+                    on_wait=lambda sec: q.put(("wait", f"Лимит бесплатного ИИ: жду {int(sec)} с…")),
                 )
                 full_text += text
                 applied = apply_blocks(self.workspace, text)
@@ -1683,16 +1686,20 @@ class NanoTUI:
                 self._save()
             elif kind == "error":
                 _k, msg, err = event
-                if msg in self.chat["messages"] and not msg["content"]:
-                    self.chat["messages"].remove(msg)
-                else:
+                # Keep the error visible in the chat, not only in the status line.
+                if msg["content"]:
                     msg["content"] = (msg["content"] + f"\n\n**Ошибка:** {err}").strip()
+                else:
+                    msg["content"] = f"**Ошибка:** {err}"
+                msg["error"] = True
                 self.dirty_chat = True
                 self.busy = False
                 self.busy_start = 0.0
                 self.active_resp = None
                 self._save()
-                self._set_status(err[:80], 8)
+                self._set_status(f"Ошибка: {err}"[:120], 12)
+            elif kind == "wait":
+                self._set_status(event[1], 95)
             elif kind == "files_note":
                 self._add_message("assistant", "**Файлы:**\n```\n" + event[1] + "\n```")
                 self._set_status(event[1].splitlines()[0], 6)

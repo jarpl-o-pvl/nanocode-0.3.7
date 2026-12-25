@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 from dataclasses import dataclass, field
 from typing import Any
@@ -156,11 +157,16 @@ def _http_error(exc: HTTPError, label: str) -> AIError:
             retry_after = max(0.0, float(header))
         except ValueError:
             retry_after = None
+    if retry_after is None and detail:
+        match = re.search(r"retry after\s+(\d+(?:\.\d+)?)\s*s", detail, re.I)
+        if match:
+            retry_after = max(0.0, float(match.group(1)))
 
     code = exc.code
     if code == 402:
         suffix = f" Повторите через {int(retry_after) + 1} с." if retry_after is not None else ""
-        message = f"{label}: бесплатный лимит исчерпан.{suffix}"
+        hint = " (бесплатный тариф даёт 1 ответ в 45 с)" if "FREE_LIMIT" in detail else ""
+        message = f"{label}: бесплатный лимит исчерпан{hint}.{suffix}"
     elif code == 429:
         suffix = f" Повторите через {int(retry_after) + 1} с." if retry_after is not None else ""
         message = f"{label}: слишком много запросов.{suffix}"
@@ -768,6 +774,7 @@ def stream_chat(
     cancel,
     *,
     on_response=None,
+    on_wait=None,
     max_tokens: int = 1200,
     temperature: float = 0.4,
 ) -> tuple[str, bool]:
@@ -808,28 +815,48 @@ def stream_chat(
     accum = ""
     stopped = False
     resp = None
-    try:
+
+    def open_stream():
         try:
-            resp = urlopen(build_request(), timeout=max(10, config.request_timeout))
+            return urlopen(build_request(), timeout=max(10, config.request_timeout))
         except HTTPError as exc:
-            err = _http_error(exc, label)
-            compact = fit_messages(payload["messages"], 6000) if err.status == 413 else None
-            before = sum(len(m["content"]) for m in payload["messages"])
-            after = sum(len(m["content"]) for m in compact) if compact else before
-            if compact is None or after >= before:
-                raise err from None
-            payload["messages"] = compact
-            payload["max_tokens"] = min(int(payload.get("max_tokens", 600)), 600)
-            try:
-                resp = urlopen(build_request(), timeout=max(10, config.request_timeout))
-            except HTTPError as exc2:
-                raise _http_error(exc2, label) from None
-            except (URLError, TimeoutError, socket.timeout, OSError) as exc2:
-                reason = getattr(exc2, "reason", exc2)
-                raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
+            raise _http_error(exc, label) from None
         except (URLError, TimeoutError, socket.timeout, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise AIError(f"{label}: нет связи ({short(reason, 100)})") from None
+
+    try:
+        waits = 0
+        while True:
+            try:
+                resp = open_stream()
+                break
+            except AIError as err:
+                # Free providers allow one reply per ~45 s. Wait for the
+                # advertised pause instead of failing the request.
+                if (
+                    err.status in (402, 429)
+                    and err.retry_after is not None
+                    and err.retry_after <= 90
+                    and waits < 2
+                    and not cancel.is_set()
+                ):
+                    delay = min(90.0, max(1.0, err.retry_after + 1.0))
+                    waits += 1
+                    if on_wait is not None:
+                        on_wait(delay)
+                    if cancel.wait(delay):
+                        return "", True
+                    continue
+                compact = fit_messages(payload["messages"], 6000) if err.status == 413 else None
+                before = sum(len(m["content"]) for m in payload["messages"])
+                after = sum(len(m["content"]) for m in compact) if compact else before
+                if compact is None or after >= before:
+                    raise
+                payload["messages"] = compact
+                payload["max_tokens"] = min(int(payload.get("max_tokens", 600)), 600)
+                resp = open_stream()
+                break
         if on_response is not None:
             on_response(resp)
         content_type = ""
