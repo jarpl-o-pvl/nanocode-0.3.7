@@ -7,12 +7,12 @@
 #
 # Options (environment variables):
 #   NANOCODE_PREFIX   install prefix (default: ~/.local, on Termux: $PREFIX)
-#   NANOCODE_VERSION  version to report (default: 0.3.13)
+#   NANOCODE_VERSION  version to report (default: 0.3.14)
 #   NANOCODE_TARBALL_URL  full URL of the source archive
 set -eu
 
 REPO="${NANOCODE_REPO:-jarpl-o-pvl/nanocode-0.3.7}"
-VERSION="${NANOCODE_VERSION:-0.3.13}"
+VERSION="${NANOCODE_VERSION:-0.3.14}"
 
 # Detect Termux before PREFIX is overwritten: Termux exports PREFIX.
 TERMUX_PREFIX_DIR=""
