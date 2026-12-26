@@ -60,12 +60,6 @@ say "Устанавливаю в $LIB_DIR …"
 rm -rf "$LIB_DIR"
 mkdir -p "$LIB_DIR" "$BIN_DIR"
 cp -R "$SRC/nanocode" "$LIB_DIR/nanocode"
-CLI_URL="https://raw.githubusercontent.com/$REPO/054f5148986a4794244029fed1adb0e5788810eb/nanocode/cli.py"
-if command -v curl >/dev/null 2>&1; then
-  curl -fsSL -o "$LIB_DIR/nanocode/cli.py" "$CLI_URL" 2>/dev/null || true
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -O "$LIB_DIR/nanocode/cli.py" "$CLI_URL" 2>/dev/null || true
-fi
 [ -f "$SRC/scripts/patch_tui_install.py" ] && "$PY" "$SRC/scripts/patch_tui_install.py" "$LIB_DIR/nanocode/tui.py"
 find "$LIB_DIR" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 cat > "$LIB_DIR/nanocode-entry.py" <<'PYEOF'

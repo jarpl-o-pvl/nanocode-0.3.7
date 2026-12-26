@@ -17,3 +17,6 @@ nanocode = "nanocode.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["nanocode*"]
+
+[tool.setuptools.package-data]
+nanocode = ["web/*"]
