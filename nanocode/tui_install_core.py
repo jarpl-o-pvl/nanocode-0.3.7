@@ -17,6 +17,8 @@ argument templates.
 
 from __future__ import annotations
 
+from .logo import CLAW_GLYPH
+
 import errno
 import os
 import re
@@ -98,7 +100,7 @@ def progress_panel(view: dict[str, Any], width: int, spinner: str = "⠋") -> li
     title = str(view.get("title") or "DOWNLOADING")
     label = str(view.get("label") or "")
     lines: list[tuple[str, str]] = [
-        (f"◈ NANOCODE · {title}", "accent"),
+        (f"{CLAW_GLYPH} NANOCODE · {title}", "accent"),
         ("", "fg"),
         (f"{spinner} {label}".rstrip(), "fg"),
     ]
