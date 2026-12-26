@@ -16,6 +16,7 @@ from .config import Config, data_dir
 from .slang import parse_intent
 from .files import Workspace, WorkspaceError
 from .websearch import search_web, format_results, _needs_web_search
+from .logo import CLAW_GLYPH
 from .splash import show_splash
 from .ui import Console, Thinking, select, system_status
 from .utils import short
@@ -354,7 +355,7 @@ class NanoCodeREPL:
             return
         con.log(f"Ответ от {route.provider}:{route.model} — {len(answer)} симв.")
         con.line()
-        con.line("◆ NanoCode", "bold")
+        con.line(f"{CLAW_GLYPH} NanoCode", "bold")
         con.line(answer)
         con.line()
         self.history.append({"role": "user", "content": question})
@@ -410,7 +411,7 @@ class NanoCodeREPL:
         con.line()
         show_splash(con, __version__)
         con.line()
-        con.line(f"◆ {APP_NAME} {__version__}", "bold")
+        con.line(f"{CLAW_GLYPH} {APP_NAME} {__version__}", "bold")
         con.dim("  Терминальный ИИ: вопросы и установка программ в Arch Linux.")
         con.dim("  Пишите запрос одной строкой: «Скачай мне Майнкрафт» или вопрос.")
         con.dim(
@@ -502,7 +503,7 @@ class NanoCodeREPL:
     def _cmd_status(self) -> None:
         con = self.console
         info = system_status()
-        con.line("◈ NanoCode · Статус системы", "bold")
+        con.line(f"{CLAW_GLYPH} NanoCode · Статус системы", "bold")
         con.line("─" * 40, "dim")
         con.line("MODEL", "bold")
         if self.pool is not None:
