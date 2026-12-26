@@ -55,7 +55,7 @@ def claw_block_rows() -> tuple[str, ...]:
 
 def claw_ascii() -> str:
     """Return the mark as text art, each pixel doubled for a square look."""
-    return "\n".join(row.replace("#", "##") for row in CLAW_GRID)
+    return "\n".join(row.replace("#", "##").replace(".", "  ") for row in CLAW_GRID)
 
 
 CLAW_BLOCK_ROWS = claw_block_rows()
