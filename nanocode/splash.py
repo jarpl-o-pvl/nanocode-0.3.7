@@ -5,19 +5,14 @@ from __future__ import annotations
 import sys
 import time
 
+from .logo import CLAW_ASCII, CLAW_GLYPH, CLAW_ORANGE_256
 from .ui import Console
 
-LOGO = (
-    r"  _   _    _    _   _  ___   ____  _____  ____  ",
-    r" | \ | |  / \  | \ | |/ _ \ |  _ \| ____||  _ \ ",
-    r" |  \| | / _ \ |  \| | | | || | | |  _|  | | | |",
-    r" | |\  |/ ___ \| |\  | |_| || |_| | |___ | |_| |",
-    r" |_| \_/_/   \_\_| \_|\___/ |____/|_____||____/ ",
-)
+LOGO = tuple(CLAW_ASCII.splitlines())
 
 AI_NAMES = ("Planner", "Researcher", "Auditor", "Installer", "Validator")
 
-PARTICLES = ("·", "•", "◦", "∘", " ")
+PARTICLES = ("·", "•", "◦", "∘", " ")
 
 
 def _tty(console: Console) -> bool:
@@ -42,7 +37,7 @@ def show_splash(console: Console, version: str = "") -> None:
         console.line("  terminal AI · 5 roles · 50 agents · free models")
         # activation summary (static)
         console.line()
-        console.line("◆ INITIALIZING AI SYSTEM", "bold")
+        console.line(f"{CLAW_GLYPH} INITIALIZING AI SYSTEM", "bold")
         for idx, name in enumerate(AI_NAMES, 1):
             console.line(f"  ✓ AI-{idx} {name:<12} ONLINE", "green")
         console.line("  50 AGENTS DETECTED")
@@ -53,13 +48,9 @@ def show_splash(console: Console, version: str = "") -> None:
     console.raw("\033[2J\033[H")
     time.sleep(0.05)
 
-    # 2. logo drawn symbol by symbol
-    for index, line in enumerate(LOGO):
-        code = ("35", "36", "33", "32", "34", "35")[index % 6]
-        for ch in line:
-            console.raw(console._c(ch, code))
-            # speed up: flush in chunks
-        console.raw("\n")
+    # 2. terminal claw mark drawn line by line in orange
+    for line in LOGO:
+        console.raw(console._c(line, CLAW_ORANGE_256) + "\n")
         time.sleep(0.04)
     time.sleep(0.1)
 
@@ -72,7 +63,7 @@ def show_splash(console: Console, version: str = "") -> None:
     # 4. scanning line
     width = 60
     for i in range(width):
-        bar = "─" * i + "◆" + " " * (width - i - 1)
+        bar = "─" * i + CLAW_GLYPH + " " * (width - i - 2)
         console.raw("\r\033[K" + console._c(bar, "36"))
         time.sleep(0.012)
     console.raw("\n")
@@ -93,7 +84,7 @@ def show_splash(console: Console, version: str = "") -> None:
         time.sleep(0.1)
 
     # 7-9. init + 5 AI + 50 agents
-    console.raw("\n" + console._c("◆ INITIALIZING AI SYSTEM", "1") + "\n")
+    console.raw("\n" + console._c(f"{CLAW_GLYPH} INITIALIZING AI SYSTEM", "1") + "\n")
     time.sleep(0.1)
     for idx, name in enumerate(AI_NAMES, 1):
         console.raw(f"  \033[32m✓\033[0m AI-{idx} {name:<12} ONLINE\n")
