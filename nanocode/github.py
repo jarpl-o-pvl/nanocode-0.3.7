@@ -129,7 +129,7 @@ class GitHubClient:
         try:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            raise GitHubError("GitHub вернул не JSON") from None
+            raise GitHubError("GitHub не вернул JSON") from None
 
     # -------------------------------------------------------------- account
     def whoami(self) -> dict[str, Any]:
@@ -434,6 +434,50 @@ class GitHubClient:
             "url": data.get("html_url") or "",
             "state": data.get("state") or "open",
         }
+
+
+    def list_workflows(self, repo: str) -> list[dict[str, Any]]:
+        _check_repo(repo)
+        data = self._request("GET", f"/repos/{repo}/actions/workflows")
+        if not isinstance(data, dict):
+            return []
+        out = []
+        for w in data.get("workflows") or []:
+            if isinstance(w, dict):
+                out.append({
+                    "id": w.get("id"),
+                    "name": w.get("name") or "",
+                    "path": w.get("path") or "",
+                    "state": w.get("state") or "",
+                })
+        return out
+
+    def list_workflow_runs(self, repo: str, *, per_page: int = 10) -> list[dict[str, Any]]:
+        _check_repo(repo)
+        data = self._request("GET", f"/repos/{repo}/actions/runs?per_page={per_page}")
+        if not isinstance(data, dict):
+            return []
+        out = []
+        for r in data.get("workflow_runs") or []:
+            if isinstance(r, dict):
+                out.append({
+                    "id": r.get("id"),
+                    "name": r.get("name") or "",
+                    "status": r.get("status") or "",
+                    "conclusion": r.get("conclusion") or "",
+                    "branch": r.get("head_branch") or "",
+                    "url": r.get("html_url") or "",
+                })
+        return out
+
+    def trigger_workflow(self, repo: str, workflow: str, ref: str = "main", inputs: dict | None = None) -> bool:
+        _check_repo(repo)
+        try:
+            self._request("POST", f"/repos/{repo}/actions/workflows/{workflow}/dispatches",
+                          {"ref": ref, "inputs": inputs or {}})
+            return True
+        except GitHubError:
+            return False
 
 
 def _check_repo(repo: str) -> None:
