@@ -53,7 +53,7 @@ install_methods = '''    def _cmd_install_words(self, text: str, intent=None) ->
                 (
                     "pkg_final",
                     "error",
-                    f"**Ошибка установки:** {short(exc, 300)}\n",
+                    f"**Ошибка установки:** {short(exc, 300)}",
                     f"Ошибка: {short(exc, 60)}",
                 )
             )
