@@ -12,6 +12,8 @@ import time
 import tty
 from typing import TextIO
 
+from .logo import CLAW_GLYPH
+
 
 class Console:
     """Small console wrapper that works with real terminals and StringIO."""
@@ -100,7 +102,7 @@ class Console:
 
     def header(self, title: str) -> None:
         self.line()
-        self.line(f"◆ {title}", "bold")
+        self.line(f"{CLAW_GLYPH} {title}", "bold")
         self.line("─" * min(64, max(24, len(title) + 4)), "dim")
 
     def ask(self, prompt: str) -> str:
@@ -216,7 +218,7 @@ def format_elapsed(seconds: float) -> str:
 class LiveLine:
     """Centralized single-line live status updater."""
 
-    def __init__(self, console: "Console", prefix: str = "◈ NanoCode") -> None:
+    def __init__(self, console: "Console", prefix: str = f"{CLAW_GLYPH} NanoCode") -> None:
         self.console = console
         self.prefix = prefix
         self._stop = threading.Event()
@@ -312,7 +314,7 @@ class ActivityPanel:
         lines: list[str] = []
         collapsed_icon = "⌄" if not self.expanded else "⌃"
         lines.append("╭" + "─" * 40 + "╮")
-        lines.append(f"│ ◈ {self.title[:34]:<34} [{collapsed_icon}]  │")
+        lines.append(f"│ {CLAW_GLYPH} {self.title[:33]:<33} [{collapsed_icon}]  │")
         if not self.expanded:
             # show current active step
             active = None
@@ -375,7 +377,7 @@ def select(
     if not (is_tty and console.color and getattr(console, "animation", True)
             and sys.stdin.isatty()):
         # numbered fallback
-        console.line(f"◆ {title}", "bold")
+        console.line(f"{CLAW_GLYPH} {title}", "bold")
         for i, opt in enumerate(options, 1):
             mark = "◉" if i - 1 == selected else "○"
             console.line(f"  {i}. {mark} {opt}")
@@ -582,7 +584,7 @@ def _fmt_bytes(n: int) -> str:
 def _draw_menu(console, title, options, cursor, chosen, multi, checkboxes, scroll, visible):
     console.raw("\033[H\033[2J")
     console.raw(console._c(f"╭{'─'*50}╮\n", "36"))
-    console.raw(console._c(f"│ ◆ {title[:46]:<46} │\n", "1;36"))
+    console.raw(console._c(f"│ {CLAW_GLYPH} {title[:45]:<45} │\n", "1;36"))
     console.raw(console._c(f"╰{'─'*50}╯\n", "36"))
     console.raw("\n")
     end = min(len(options), scroll + visible)
