@@ -20,6 +20,7 @@ def replace_once(text: str, old: str, new: str, name: str) -> str:
 
 
 imports_block = '''from .installer import Installer
+from .logo import CLAW_BLOCK_ROWS, CLAW_GLYPH
 from .slang import parse_intent
 from .tui_install import InstallSession, progress_panel
 from .websearch import SearchError, search_web_checked
@@ -52,7 +53,7 @@ install_methods = '''    def _cmd_install_words(self, text: str, intent=None) ->
                 (
                     "pkg_final",
                     "error",
-                    f"**Ошибка установки:** {short(exc, 300)}",
+                    f"**Ошибка установки:** {short(exc, 300)}\n",
                     f"Ошибка: {short(exc, 60)}",
                 )
             )
@@ -423,6 +424,70 @@ def main() -> int:
         "    def _render_details(self, h: int, w: int) -> None:",
         render_methods,
         "render pkg methods",
+    )
+    # --- terminal claw mark in the TUI --------------------------------------
+    text = replace_once(
+        text,
+        '            curses.init_pair(idx, palette["fg"], palette["bg"])\n'
+        '            self._pairs["plain"] = curses.color_pair(idx)\n'
+        '        except curses.error:\n'
+        '            self._pairs = {}\n',
+        '            curses.init_pair(idx, palette["fg"], palette["bg"])\n'
+        '            self._pairs["plain"] = curses.color_pair(idx)\n'
+        '        except curses.error:\n'
+        '            self._pairs = {}\n'
+        '        try:\n'
+        '            if curses.COLORS >= 256:\n'
+        '                curses.init_pair(40, 209, palette["bg"])\n'
+        '                self._pairs["claw"] = curses.color_pair(40)\n'
+        '        except curses.error:\n'
+        '            pass\n'
+        '        if "claw" not in self._pairs:\n'
+        '            self._pairs["claw"] = self._pairs.get("accent", 0)\n',
+        "claw colour",
+    )
+    text = replace_once(
+        text,
+        '        # greeting (wrapped to max 2 lines)\n'
+        '        gre_h = 1 if display_width(self.greeting) <= w - 4 else 2\n'
+        '        glines = wrap_line(self.greeting, max(10, w - 4))[:2]\n'
+        '        for i, line in enumerate(glines):\n'
+        '            self._put(2 + i, 1, line, self._attr("dim"))\n'
+        '        sep_y = 2 + len(glines)\n',
+        '        # greeting (wrapped to max 2 lines) + terminal claw mark below\n'
+        '        gre_h = 1 if display_width(self.greeting) <= w - 4 else 2\n'
+        '        glines = wrap_line(self.greeting, max(10, w - 4))[:2]\n'
+        '        for i, line in enumerate(glines):\n'
+        '            self._put(2 + i, 1, line, self._attr("dim"))\n'
+        '        claw_y = 2 + len(glines)\n'
+        '        for i, row in enumerate(CLAW_BLOCK_ROWS):\n'
+        '            self._put(claw_y + i, 2, row, self._attr("claw"))\n'
+        '        sep_y = claw_y + len(CLAW_BLOCK_ROWS)\n',
+        "claw under greeting",
+    )
+    text = replace_once(
+        text,
+        '        self._put(0, 1, f"◈ NanoCode {__version__}", self._attr("accent", curses.A_BOLD))',
+        '        self._put(0, 1, f"{CLAW_GLYPH} NanoCode {__version__}", self._attr("accent", curses.A_BOLD))',
+        "compact title",
+    )
+    text = replace_once(
+        text,
+        '        title = f"◈ NanoCode"',
+        '        title = f"{CLAW_GLYPH} NanoCode"',
+        "left title",
+    )
+    text = replace_once(
+        text,
+        '                out.append(("◈ NanoCode", "accent"))',
+        '                out.append((f"{CLAW_GLYPH} NanoCode", "accent"))',
+        "assistant label",
+    )
+    text = replace_once(
+        text,
+        '        self._put(0, x0 + 2, " NanoCode ", self._attr("plain"))',
+        '        self._put(0, x0 + 2, f" {CLAW_GLYPH} NanoCode ", self._attr("plain"))',
+        "sidebar title",
     )
     path.write_text(text, encoding="utf-8")
     return 0
